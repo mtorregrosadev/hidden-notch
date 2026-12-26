@@ -3245,6 +3245,80 @@ final class ApplicationsFolderTests: XCTestCase {
 }
 
 final class LegacyLengthEngineTests: XCTestCase {
+    func testTemporaryRevealRestoresOnlyItsOwnLeaseUsingCurrentDisplayWidth() {
+        let items = FakeItems()
+        var widths: [CGFloat] = [1000]
+        let engine = LegacyLengthEngine(items: items, screenWidths: { widths }, osMajorVersion: 26)
+        engine.collapse { _ in }
+        let alwaysLength = items.alwaysHiddenItem?.length
+        let lease = engine.beginTemporaryReveal()
+        XCTAssertNotNil(lease)
+        XCTAssertEqual(items.separatorItem.length, 20)
+        XCTAssertEqual(engine.state, .expanded, "engine state describes the physical separator")
+        XCTAssertNil(engine.beginTemporaryReveal(), "a second caller cannot own the same reveal")
+        XCTAssertEqual(items.alwaysHiddenItem?.length, alwaysLength)
+        widths = [1800]
+        engine.endTemporaryReveal(lease!)
+        XCTAssertEqual(items.separatorItem.length, 3600)
+        engine.endTemporaryReveal(lease!)
+        XCTAssertEqual(items.separatorItem.length, 3600)
+    }
+
+    func testTemporaryRevealNeverOverwritesUserChoiceOrNewerLease() {
+        let items = FakeItems()
+        let engine = LegacyLengthEngine(items: items, screenWidths: { [1000] }, osMajorVersion: 26)
+        engine.collapse { _ in }
+        let old = engine.beginTemporaryReveal()!
+        engine.userChangedBar()
+        engine.expand()
+        engine.endTemporaryReveal(old)
+        XCTAssertEqual(items.separatorItem.length, 20)
+        engine.collapse { _ in }
+        let current = engine.beginTemporaryReveal()!
+        engine.endTemporaryReveal(old)
+        XCTAssertEqual(items.separatorItem.length, 20)
+        engine.endTemporaryReveal(current)
+        XCTAssertEqual(items.separatorItem.length, 2000)
+    }
+
+    func testTemporaryRevealLeavesExternallyChangedSeparatorAlone() {
+        let items = FakeItems()
+        let engine = LegacyLengthEngine(items: items, screenWidths: { [1000] }, osMajorVersion: 26)
+        engine.collapse { _ in }
+        let lease = engine.beginTemporaryReveal()!
+        items.separatorItem.length = 42
+        engine.endTemporaryReveal(lease)
+        XCTAssertEqual(items.separatorItem.length, 42)
+    }
+
+    func testTemporaryRevealKeepsOptionClickCollapsedUntilUserExpands() {
+        let items = FakeItems()
+        let engine = LegacyLengthEngine(items: items, screenWidths: { [1000] }, osMajorVersion: 26)
+        engine.collapse { _ in }
+        let lease = engine.beginTemporaryReveal()!
+        // The host restores before the controller examines state or mutates
+        // separator preferences, then ordinary Option-click logic proceeds.
+        engine.prepareForUserAction()
+        XCTAssertEqual(engine.state, .collapsed)
+        engine.updateAlwaysHiddenSection(enabled: true, separatorHidden: false)
+        XCTAssertEqual(engine.state, .collapsed)
+        engine.userChangedBar()
+        engine.expand()
+        engine.endTemporaryReveal(lease)
+        XCTAssertEqual(engine.state, .expanded)
+        XCTAssertEqual(items.separatorItem.length, 20)
+    }
+
+    func testTemporaryRevealRefusesUnsupportedOrAlreadyExpandedBar() {
+        let items = FakeItems()
+        let legacy = LegacyLengthEngine(items: items, osMajorVersion: 26)
+        XCTAssertNil(legacy.beginTemporaryReveal())
+        let newer = LegacyLengthEngine(items: items, osMajorVersion: 27)
+        newer.collapse { _ in }
+        XCTAssertNil(newer.beginTemporaryReveal())
+        XCTAssertEqual(newer.state, .collapsed)
+    }
+
     func testUsesWidestScreenRegardlessOfDisplayOrder() {
         let configurations: [([CGFloat], CGFloat)] = [
             ([1200], 2400),

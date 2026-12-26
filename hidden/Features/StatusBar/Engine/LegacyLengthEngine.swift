@@ -15,6 +15,48 @@ final class LegacyLengthEngine: MenuBarEngine {
     private let screenWidths: () -> [CGFloat]
 
     private let expandedLength: CGFloat = 20
+    private var temporaryRevealID: UInt64 = 0
+    private var temporaryReveal: (id: UInt64, separator: NSStatusItem, userChanged: Bool)?
+
+    /// Briefly reveals the ordinary hidden section for an explicit item press.
+    /// This does not reveal the always-hidden section. The caller must wait for
+    /// layout, resolve the item again, and end this lease after its menu closes.
+    /// A nil result means no reveal was acquired and no restoration is owed.
+    func beginTemporaryReveal() -> UInt64? {
+        precondition(Thread.isMainThread, "Temporary menu bar reveals require the main thread")
+        guard osMajorVersion < 27, temporaryReveal == nil,
+              let separator = items?.separatorItem, separator.length > expandedLength else { return nil }
+        temporaryRevealID &+= 1
+        let id = temporaryRevealID
+        temporaryReveal = (id, separator, false)
+        separator.length = expandedLength
+        return id
+    }
+
+    /// Restores only our own unchanged separator. A user action, a replacement
+    /// status item, or a later lease must never be overwritten by a stale end.
+    /// The caller must report user actions through userChangedBar: an external
+    /// change away from and back to the same length cannot be observed here.
+    func endTemporaryReveal(_ id: UInt64) {
+        precondition(Thread.isMainThread, "Temporary menu bar reveals require the main thread")
+        guard let lease = temporaryReveal, lease.id == id else { return }
+        temporaryReveal = nil
+        guard !lease.userChanged, let separator = items?.separatorItem, separator === lease.separator,
+              separator.length == expandedLength else { return }
+        separator.length = collapsedLength
+    }
+
+    /// The host must call this before dispatching any user visibility or
+    /// separator action. Restore first so existing controller code reads the
+    /// correct physical state before deciding what the user's action means.
+    func prepareForUserAction() {
+        precondition(Thread.isMainThread, "Temporary menu bar reveals require the main thread")
+        if let lease = temporaryReveal { endTemporaryReveal(lease.id) }
+    }
+
+    func userChangedBar() {
+        if temporaryReveal != nil { temporaryReveal?.userChanged = true }
+    }
 
     // SPEC-003 (macOS 27 hide-mechanism). macOS 27 re-architected the menu bar so
     // inflating the separator length may no longer push items off-screen (#360).
@@ -77,12 +119,14 @@ final class LegacyLengthEngine: MenuBarEngine {
     }
 
     func collapse(completion: @escaping (CollapseResult) -> Void) {
+        temporaryReveal = nil
         items?.separatorItem.length = collapsedLength
         completion(.collapsed)
         verifyHideMechanismIfNeeded()
     }
 
     func expand() {
+        temporaryReveal = nil
         items?.separatorItem.length = expandedLength
     }
 
@@ -129,7 +173,7 @@ final class LegacyLengthEngine: MenuBarEngine {
     private func verifyHideMechanismIfNeeded() {
         guard !hideMechanismChecked else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, self.state == .collapsed else { return }
+            guard let self = self, self.temporaryReveal == nil, self.state == .collapsed else { return }
             // Need the separator's backing window to measure. If it is not up yet
             // (early launch), do NOT burn the one-shot check: return and let a
             // later collapse retry once the window exists.
