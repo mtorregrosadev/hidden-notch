@@ -1019,7 +1019,9 @@ class StatusBarController: MenuBarItemProvider {
         guard experimentalOverflowPanel.show(model) else { overflowExtras.removeAll(); return false }
         if #available(macOS 14.0, *) {
             let scale = btnExpandCollapse.button?.window?.screen?.backingScaleFactor ?? 2
-            overflowCaptureTask = Task { [weak self] in
+            // Capture is asynchronous, but AppKit objects and panel layout must
+            // be created and updated on the main actor after each suspension.
+            overflowCaptureTask = Task { @MainActor [weak self] in
                 var updated = items
                 let targets = list.map { StatusItemCapture.Target(pid: $0.pid, frame: CGRect(origin: $0.position, size: $0.size), scale: scale) }
                 if let captures = try? await StatusItemCapture.partialImages(for: targets) {

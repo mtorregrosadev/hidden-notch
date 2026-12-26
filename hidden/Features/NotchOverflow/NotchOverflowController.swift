@@ -242,6 +242,7 @@ extension MenuBarExtraClassifier {
 // MARK: - NotchOverflowController
 
 class NotchOverflowController: NSObject {
+  private var hasRequestedAccessibility = false
 
   // MARK: - Notch Detection
 
@@ -367,11 +368,19 @@ class NotchOverflowController: NSObject {
 
   // MARK: - Accessibility
 
-  /// False when the Accessibility permission is missing; asks for it then.
-  func ensureAccessibility() -> Bool {
-    if AXIsProcessTrusted() { return true }
-    let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary
-    AXIsProcessTrustedWithOptions(opts)
+  /// Prompt at most once per controller lifetime, while checking trust on every
+  /// attempt so a newly granted permission takes effect without a restart.
+  func ensureAccessibility(
+    isTrusted: () -> Bool = { AXIsProcessTrusted() },
+    prompt: () -> Void = {
+      let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary
+      AXIsProcessTrustedWithOptions(opts)
+    }
+  ) -> Bool {
+    if isTrusted() { return true }
+    guard !hasRequestedAccessibility else { return false }
+    hasRequestedAccessibility = true
+    prompt()
     return false
   }
 

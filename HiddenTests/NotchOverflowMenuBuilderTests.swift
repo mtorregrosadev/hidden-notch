@@ -38,6 +38,19 @@ private func window(x: CGFloat, onScreen: Bool) -> StatusWindow {
 /// leaves the windows empty, so the boundary decides.
 final class NotchOverflowMenuBuilderTests: XCTestCase {
 
+    func test_accessibilityPromptIsRequestedOnlyOnceAndTrustIsRechecked() {
+        let subject = NotchOverflowController()
+        var trusted = false
+        var prompts = 0
+        let check = { subject.ensureAccessibility(isTrusted: { trusted }, prompt: { prompts += 1 }) }
+        XCTAssertFalse(check())
+        XCTAssertFalse(check())
+        XCTAssertEqual(prompts, 1)
+        trusted = true
+        XCTAssertTrue(check())
+        XCTAssertEqual(prompts, 1)
+    }
+
     func test_activationTargetsSelectedElementAndReportsActionFailure() {
         var pressed: [Int] = []
         let result = MenuBarExtraActivator.activate(
