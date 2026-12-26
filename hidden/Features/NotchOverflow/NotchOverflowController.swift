@@ -155,6 +155,40 @@ enum NotchGeometry {
 /// from AX enumeration so the sorting/filtering rules are testable without
 /// a live Accessibility permission or other running apps.
 enum MenuBarExtraClassifier {
+  /// A snapshot for the experimental panel, kept separate from the existing
+  /// notch menu. Parked items are included only while the separator is known
+  /// to be collapsed. A parked item must not be pressed until a separate,
+  /// verified reveal and restore mechanism makes it accessible.
+  ///
+  /// Geometry is an estimate: stale Accessibility frames, overlapping windows
+  /// or multiple displays may still make an item ambiguous. Callers must not
+  /// treat this inventory as proof that an item can be activated.
+  static func panelCandidates(
+    _ extras: [MenuBarExtraInfo], boundary: CGFloat?, windows: [StatusWindow],
+    displays: [CGRect], separatorCollapsed: Bool
+  ) -> [(item: MenuBarExtraInfo, state: MenuBarExtraState)] {
+    let renderable = extras.filter { $0.size.width > 0 && $0.size.height > 0 }
+    guard !windows.isEmpty, let display = activeDisplay(of: renderable, displays: displays) else { return [] }
+    let classified = renderable.map { item in
+      (item: item, state: state(of: item, windows: windows, activeDisplay: display, boundary: boundary))
+    }
+    // A boundary fallback can classify an unmatched item as visible even when
+    // every window is offscreen. Require actual window evidence before using
+    // offscreen positions to distinguish parking from a hidden menu bar.
+    let hasVisibleHost = renderable.contains { item in
+      let centre = CGPoint(x: item.position.x + item.size.width / 2,
+                           y: item.position.y + item.size.height / 2)
+      guard display.contains(centre) else { return false }
+      let host = windows.filter { $0.frame.contains(centre) }
+        .min { abs($0.frame.midX - centre.x) < abs($1.frame.midX - centre.x) }
+      return host?.isOnScreen == true
+    }
+    guard hasVisibleHost else { return [] }
+    return classified.filter { entry in
+      entry.state == .behindNotch || (separatorCollapsed && entry.state == .parked)
+    }.sorted { $0.item.position.x < $1.item.position.x }
+  }
+
   /// `hidden` holds the extras behind the notch. An extra Hidden Bar parked
   /// off the display is in neither bucket. Without `windows` the boundary
   /// alone decides.
@@ -409,7 +443,7 @@ class NotchOverflowController: NSObject {
 
   // NSScreen frames start at the primary display's bottom-left; Accessibility
   // and the window server start at its top-left.
-  private static func displayFrames() -> [CGRect] {
+  static func displayFrames() -> [CGRect] {
     guard let primaryHeight = NSScreen.screens.first?.frame.maxY else { return [] }
     return NSScreen.screens.map {
       CGRect(x: $0.frame.minX, y: primaryHeight - $0.frame.maxY, width: $0.frame.width, height: $0.frame.height)

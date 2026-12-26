@@ -38,6 +38,50 @@ private func window(x: CGFloat, onScreen: Bool) -> StatusWindow {
 /// leaves the windows empty, so the boundary decides.
 final class NotchOverflowMenuBuilderTests: XCTestCase {
 
+    func test_panelCandidatesIncludeParkedOnlyWhileCollapsedAndKeepVisualOrder() {
+        let parked = makeExtra(appName: "Parked", x: -3000)
+        let notch = makeExtra(appName: "Notch", x: 700)
+        let visible = makeExtra(appName: "Visible", x: 1100)
+        let windows = [window(x: -3000, onScreen: false), window(x: 700, onScreen: false),
+                       window(x: 1100, onScreen: true)]
+        let displays = [CGRect(x: 0, y: 0, width: 1512, height: 982)]
+        let collapsed = MenuBarExtraClassifier.panelCandidates(
+            [visible, notch, parked], boundary: 848, windows: windows,
+            displays: displays, separatorCollapsed: true)
+        XCTAssertEqual(collapsed.map { $0.item.appName }, ["Parked", "Notch"])
+        XCTAssertEqual(collapsed.map { $0.state }, [.parked, .behindNotch])
+        let expanded = MenuBarExtraClassifier.panelCandidates(
+            [visible, notch, parked], boundary: 848, windows: windows,
+            displays: displays, separatorCollapsed: false)
+        XCTAssertEqual(expanded.map { $0.item.appName }, ["Notch"])
+    }
+
+    func test_panelCandidatesFailClosedWhenDisplayOrWholeBarIsUnavailable() {
+        let items = [makeExtra(appName: "Notch", x: 700), makeExtra(appName: "Visible", x: 1100)]
+        let windows = [window(x: 700, onScreen: false), window(x: 1100, onScreen: false)]
+        XCTAssertTrue(MenuBarExtraClassifier.panelCandidates(
+            items, boundary: 848, windows: windows, displays: [], separatorCollapsed: true).isEmpty)
+        XCTAssertTrue(MenuBarExtraClassifier.panelCandidates(
+            items, boundary: 848, windows: windows,
+            displays: [CGRect(x: 0, y: 0, width: 1512, height: 982)], separatorCollapsed: true).isEmpty)
+        XCTAssertTrue(MenuBarExtraClassifier.panelCandidates(
+            items, boundary: 848, windows: [],
+            displays: [CGRect(x: 0, y: 0, width: 1512, height: 982)], separatorCollapsed: true).isEmpty)
+    }
+
+    func test_panelCandidatesRequireOnscreenWindowEvidenceRatherThanBoundaryFallback() {
+        let parked = makeExtra(appName: "Parked", x: -3000)
+        // There is no host window for this item. With no boundary, the state
+        // fallback calls it visible even though no supplied window is onscreen.
+        let unmatched = makeExtra(appName: "Unmatched", x: 1100)
+        let result = MenuBarExtraClassifier.panelCandidates(
+            [parked, unmatched], boundary: nil,
+            windows: [window(x: -3000, onScreen: false)],
+            displays: [CGRect(x: 0, y: 0, width: 1512, height: 982)],
+            separatorCollapsed: true)
+        XCTAssertTrue(result.isEmpty)
+    }
+
     func test_accessibilityPromptIsRequestedOnlyOnceAndTrustIsRechecked() {
         let subject = NotchOverflowController()
         var trusted = false
