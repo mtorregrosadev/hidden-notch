@@ -80,6 +80,19 @@ enum StatusItemCapture {
         return images
     }
 
+    /// One inventory per panel refresh; retain placeholders for individual failures.
+    static func partialImages(for targets: [Target]) async throws -> [CGImage?] {
+        guard !targets.isEmpty else { return [] }
+        let content = try await shareableContent()
+        var result: [CGImage?] = []
+        for target in targets {
+            try Task.checkCancellation()
+            result.append(try? await image(pid: target.pid, frame: target.frame, scale: target.scale, content: content))
+        }
+        try Task.checkCancellation()
+        return result
+    }
+
     private static func close(_ a: CGRect, _ b: CGRect) -> Bool {
         abs(a.minX - b.minX) <= 1 && abs(a.minY - b.minY) <= 1 &&
         abs(a.width - b.width) <= 1 && abs(a.height - b.height) <= 1

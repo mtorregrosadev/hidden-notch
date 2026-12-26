@@ -29,6 +29,31 @@ class StatusBarController: MenuBarItemProvider {
 
     //MARK: - Notch Overflow
     private var notchOverflowController = NotchOverflowController()
+    private var overflowExtras: [String: MenuBarExtraInfo] = [:]
+    private var overflowCaptureTask: Task<Void, Never>?
+    private var overflowGeneration = 0
+    private var overflowPressesInFlight = 0
+    private lazy var experimentalOverflowPanel = OverflowBarController(host: OverflowBarHost(
+        anchorFrame: { [weak self] in self?.btnExpandCollapse.button?.window?.frame },
+        activate: { [weak self] id, action, completion in
+            guard let self, let info = self.overflowExtras[id] else { completion(.rejected); return }
+            let generation = self.overflowGeneration
+            self.overflowPressesInFlight += 1
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = MenuBarExtraActivator.activate(info, action: action == .press ? .press : .showMenu)
+                DispatchQueue.main.async {
+                    self.overflowPressesInFlight -= 1
+                    guard self.overflowGeneration == generation else { return }
+                    completion(result == .accepted ? .accepted : .rejected)
+                }
+            }
+        },
+        didDismiss: { [weak self] _ in
+            self?.overflowGeneration += 1
+            self?.overflowCaptureTask?.cancel()
+            self?.overflowCaptureTask = nil
+            self?.overflowExtras.removeAll()
+        }))
     
     var toggleItem: NSStatusItem { btnExpandCollapse }
     var separatorItem: NSStatusItem { btnSeparate }
@@ -814,7 +839,8 @@ class StatusBarController: MenuBarItemProvider {
     // A popup hanging from the menu bar (#319) defers for up to 10 minutes; the
     // window list is read last, only when nothing else defers.
     private var defersCollapseApartFromPointer: Bool {
-        return holdsCollapse("AutoCollapse: holding for the Settings window", if: isPreferencesWindowVisible)
+        return holdsCollapse("AutoCollapse: holding for experimental overflow", if: experimentalOverflowPanel.isVisible || overflowPressesInFlight > 0)
+            || holdsCollapse("AutoCollapse: holding for the Settings window", if: isPreferencesWindowVisible)
             || holdsCollapse("AutoCollapse: holding for the new-apps prompt", if: arrivalsPromptIsShown)
             || holdsCollapse("AutoCollapse: holding for Notification Center", if: menuBarEngine.defersAutoCollapse)
             || holdsCollapse("AutoCollapse: holding for the palette", if: isRevealingForPalette)
@@ -942,6 +968,7 @@ class StatusBarController: MenuBarItemProvider {
         guard !isWaitingForNotchItems else { return }
         let showList = { [weak self] in
             guard let self else { return }
+            if Preferences.usesOverflowBar && self.showExperimentalNotchBar() { return }
             self.isShowingOwnMenu = true
             defer { self.isShowingOwnMenu = false }
             self.notchOverflowController.showOverflowMenuFromSeparator(near: self.btnExpandCollapse)
@@ -967,6 +994,47 @@ class StatusBarController: MenuBarItemProvider {
         }
     }
     
+    private func showExperimentalNotchBar() -> Bool {
+        let menu = notchOverflowController.buildOverflowMenu()
+        let extras = menu.items.compactMap { $0.representedObject as? MenuBarExtraInfo }.reversed()
+        guard !extras.isEmpty else { return false }
+        experimentalOverflowPanel.dismiss()
+        overflowGeneration += 1
+        let generation = overflowGeneration
+        let list = Array(extras)
+        var items: [OverflowBarItem] = []
+        for (index, extra) in list.enumerated() {
+            let id = String(index)
+            overflowExtras[id] = extra
+            let title = extra.title.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? extra.appName
+            guard let icon = extra.appIcon ?? NSImage(named: NSImage.applicationIconName),
+                  let item = OverflowBarItem(id: id, title: title, appIcon: icon) else {
+                overflowExtras.removeAll()
+                return false
+            }
+            items.append(item)
+        }
+        let appearance = btnExpandCollapse.button?.effectiveAppearance
+        let model = OverflowBarModel(items: items, accessibilityLabel: "Notch Overflow".localized, appearance: appearance)
+        guard experimentalOverflowPanel.show(model) else { overflowExtras.removeAll(); return false }
+        if #available(macOS 14.0, *) {
+            let scale = btnExpandCollapse.button?.window?.screen?.backingScaleFactor ?? 2
+            overflowCaptureTask = Task { [weak self] in
+                var updated = items
+                let targets = list.map { StatusItemCapture.Target(pid: $0.pid, frame: CGRect(origin: $0.position, size: $0.size), scale: scale) }
+                if let captures = try? await StatusItemCapture.partialImages(for: targets) {
+                    for (index, image) in captures.enumerated() {
+                        guard let image, let item = OverflowBarItem(id: String(index), title: items[index].title, capture: image, scale: scale) else { continue }
+                        updated[index] = item
+                    }
+                }
+                guard !Task.isCancelled, let self, self.overflowGeneration == generation, self.experimentalOverflowPanel.isVisible else { return }
+                self.experimentalOverflowPanel.update(OverflowBarModel(items: updated, accessibilityLabel: "Notch Overflow".localized, appearance: appearance))
+            }
+        }
+        return true
+    }
+
     @objc func toggleAutoHide() {
         Preferences.isAutoHide.toggle()
     }

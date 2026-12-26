@@ -104,6 +104,21 @@ final class OverflowBarPanelTests: XCTestCase {
         XCTAssertNil(OverflowBarItem(id: "a", title: "A", capture: capture, scale: 0))
     }
 
+    // Given an app icon standing in for an item that could not be captured
+    // When showing it next to a captured one
+    // Then only the stand-in is labeled as an app icon, and the shared icon keeps its size
+    func test_appIconIsLabeled() throws {
+        let icon = NSImage(size: NSSize(width: 128, height: 128), flipped: false) { _ in true }
+        let standIn = try XCTUnwrap(OverflowBarItem(id: "a", title: "Mail", appIcon: icon))
+        XCTAssertEqual(standIn.image.size, OverflowBarItem.appIconSize)
+        XCTAssertEqual(icon.size, NSSize(width: 128, height: 128))
+        bar.show(OverflowBarModel(items: [standIn, try item("b")], accessibilityLabel: ""))
+        let expected = String(format: "%@ (app icon)".localized, "Mail")
+        XCTAssertEqual(try views().map(\.toolTip), [expected, "Item b"])
+        XCTAssertEqual(try views()[0].accessibilityLabel(), expected)
+        XCTAssertFalse(try XCTUnwrap(OverflowBarItem(id: "b", title: "B", image: icon)).isAppIcon)
+    }
+
     // Given two items with one id
     // When making a model
     // Then the first one wins

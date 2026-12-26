@@ -14,16 +14,35 @@ import AppKit
 // MARK: - Model
 
 /// One status item. `image` is the item's own picture as captured from the menu
-/// bar, sized in points. There is no app-icon fallback here: an item that could
-/// not be captured has no `OverflowBarItem`.
+/// bar, sized in points, or its app's icon when there is no capture. An app icon
+/// goes through `init(id:title:appIcon:)`, so the panel can say that it is one.
 struct OverflowBarItem {
     let id: String
-    /// Tooltip and VoiceOver label, already localized by its owner.
+    /// The item's name, already localized by its owner.
     let title: String
     let image: NSImage
+    let isAppIcon: Bool
+
+    static let appIconSize = NSSize(width: 18, height: 18)
 
     init?(id: String, title: String, image: NSImage) {
+        self.init(id: id, title: title, image: image, isAppIcon: false)
+    }
+
+    /// The labeled stand-in for an item that could not be captured.
+    init?(id: String, title: String, appIcon: NSImage) {
+        // A copy: sizing a shared icon would resize it for every other user of it.
+        guard appIcon.isValid, let icon = appIcon.copy() as? NSImage else { return nil }
+        icon.size = Self.appIconSize
+        self.init(id: id, title: title, image: icon, isAppIcon: true)
+    }
+
+    /// Tooltip and VoiceOver label: the title, saying so when the picture is the app's icon.
+    var label: String { isAppIcon ? String(format: "%@ (app icon)".localized, title) : title }
+
+    private init?(id: String, title: String, image: NSImage, isAppIcon: Bool) {
         guard image.size.width > 0, image.size.height > 0 else { return nil }
+        self.isAppIcon = isAppIcon
         self.id = id
         self.title = title
         self.image = image
@@ -222,6 +241,7 @@ final class OverflowBarItemView: NSView {
 
     private let imageView = NSImageView()
     private var title = ""
+    private var label = ""
     private var isHovered = false { didSet { if isHovered != oldValue { needsDisplay = true } } }
     private var isPressed = false { didSet { if isPressed != oldValue { needsDisplay = true } } }
     private var size: NSSize = .zero
@@ -248,6 +268,7 @@ final class OverflowBarItemView: NSView {
     func update(_ item: OverflowBarItem) {
         imageView.image = item.image
         title = item.title
+        label = item.label
         describe()
         let shrink = min(1, Self.maxHeight / item.image.size.height)
         size = NSSize(width: max(item.image.size.width * shrink, Self.minWidth), height: item.image.size.height * shrink)
@@ -257,8 +278,8 @@ final class OverflowBarItemView: NSView {
     var failureText: String { String(format: "%@ can't be opened from here".localized, title) }
 
     private func describe() {
-        toolTip = hasFailed ? failureText : title
-        setAccessibilityLabel(title)
+        toolTip = hasFailed ? failureText : label
+        setAccessibilityLabel(label)
         setAccessibilityHelp(hasFailed ? failureText : nil)
     }
 
