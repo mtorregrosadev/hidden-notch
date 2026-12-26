@@ -68,3 +68,45 @@ struct MenuBarCatalogState: Equatable {
         return firstSeen.keys.sorted()
     }
 }
+
+/// Ephemeral identity for a single extra, never an AX element. The caller must
+/// create a new process token for each observed process lifetime, not just use
+/// its reusable PID. An absent identifier is deliberately not guessed from a
+/// title, position or ordinal: those can change or belong to another item.
+struct OverflowItemIdentity: Hashable {
+    let processToken: String
+    let identifier: String
+
+    init?(processToken: String, identifier: String?) {
+        guard !processToken.isEmpty, let identifier, !identifier.isEmpty else { return nil }
+        self.processToken = processToken
+        self.identifier = identifier
+    }
+}
+
+/// Match an old snapshot to a fresh read without retaining AX handles. Input
+/// order is the visual order supplied by the inventory. Duplicate identities in
+/// either snapshot are ambiguous and cannot be activated. The result indexes
+/// only the fresh read, which the caller must use immediately and invalidate on
+/// a further inventory or process change.
+/// Both snapshots must be complete. An application can reuse an identifier
+/// within one process lifetime, so a match alone cannot prove item continuity.
+enum OverflowItemMatcher {
+    static func match(previous: [OverflowItemIdentity?], current: [OverflowItemIdentity?]) -> [Int?] {
+        func counts(_ items: [OverflowItemIdentity?]) -> [OverflowItemIdentity: Int] {
+            var result: [OverflowItemIdentity: Int] = [:]
+            for case let item? in items { result[item, default: 0] += 1 }
+            return result
+        }
+        let oldCounts = counts(previous)
+        let newCounts = counts(current)
+        var indices: [OverflowItemIdentity: Int] = [:]
+        for (index, item) in current.enumerated() {
+            if let item, newCounts[item] == 1 { indices[item] = index }
+        }
+        return previous.map { item in
+            guard let item, oldCounts[item] == 1, newCounts[item] == 1 else { return nil }
+            return indices[item]
+        }
+    }
+}

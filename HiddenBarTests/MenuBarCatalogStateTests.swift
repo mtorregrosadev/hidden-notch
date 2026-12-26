@@ -109,3 +109,38 @@ final class MenuBarCatalogStateTests: XCTestCase {
         XCTAssertEqual(state.ownerNames["com.a"], "Alpha")
     }
 }
+
+final class OverflowItemMatcherTests: XCTestCase {
+    private func item(_ identifier: String, process: String = "launch-1") -> OverflowItemIdentity? {
+        OverflowItemIdentity(processToken: process, identifier: identifier)
+    }
+
+    func test_multipleItemsKeepPreviousOrderAfterReordering() {
+        let a = item("cpu"), b = item("network")
+        XCTAssertEqual(OverflowItemMatcher.match(previous: [a, b], current: [b, a]), [1, 0])
+    }
+
+    func test_duplicateIdentitiesAreAmbiguousOnEitherSide() {
+        let a = item("cpu"), b = item("network")
+        XCTAssertEqual(OverflowItemMatcher.match(previous: [a, a, b], current: [a, b]), [nil, nil, 1])
+        XCTAssertEqual(OverflowItemMatcher.match(previous: [a, b], current: [a, a, b]), [nil, 2])
+    }
+
+    func test_processReplacementAndMissingItemsCannotMatch() {
+        let old = item("cpu", process: "launch-1"), fresh = item("cpu", process: "launch-2")
+        XCTAssertEqual(OverflowItemMatcher.match(previous: [old], current: [fresh]), [nil])
+        XCTAssertEqual(OverflowItemMatcher.match(previous: [old], current: []), [nil])
+    }
+
+    func test_missingIdentifiersAndProcessTokensCannotBeGuessed() {
+        XCTAssertNil(OverflowItemIdentity(processToken: "launch-1", identifier: nil))
+        XCTAssertNil(OverflowItemIdentity(processToken: "launch-1", identifier: ""))
+        XCTAssertNil(OverflowItemIdentity(processToken: "", identifier: "cpu"))
+        XCTAssertEqual(OverflowItemMatcher.match(previous: [nil], current: [nil]), [nil])
+    }
+
+    func test_identicalIdentifiersFromDifferentProcessesRemainDistinct() {
+        let a = item("status", process: "one"), b = item("status", process: "two")
+        XCTAssertEqual(OverflowItemMatcher.match(previous: [a, b], current: [b, a]), [1, 0])
+    }
+}
