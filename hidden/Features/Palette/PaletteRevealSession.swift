@@ -238,3 +238,110 @@ final class PaletteRevealSession {
     }
     #endif
 }
+
+/// Pure coordination for a future per-item overflow reveal. The host owns the
+/// actual reveal lease. The host must atomically validate its lease ID and
+/// visibility revision before applying a reveal or release, make releases
+/// idempotent, and call revealFinished at most once per reveal request. The
+/// host must synchronize user visibility changes with the revision. No UI or
+/// engine uses this yet.
+struct OverflowRevealMachine {
+    struct Item: Equatable {
+        let owner: String
+        /// An opaque identity that the host must resolve again after revealing.
+        let identity: String
+    }
+
+    enum Phase: Equatable { case idle, revealing, pressing, watching }
+    enum Outcome: Equatable { case accepted, unavailable, cancelled, timedOut }
+    enum Effect: Equatable {
+        case reveal(id: Int, item: Item, revision: Int)
+        case press(id: Int, item: Item)
+        case release(id: Int, revision: Int)
+        case completed(id: Int, outcome: Outcome)
+        case ended(id: Int)
+    }
+
+    private(set) var phase: Phase = .idle
+    private(set) var revision = 0
+    private var nextID = 0
+    private var activeID: Int?
+    private var item: Item?
+    private var revealRevision: Int?
+    private var leaseRevision: Int?
+
+    mutating func open(_ item: Item) -> [Effect] {
+        var effects = finish(.cancelled)
+        nextID += 1
+        let id = nextID
+        activeID = id
+        self.item = item
+        revealRevision = revision
+        phase = .revealing
+        effects.append(.reveal(id: id, item: item, revision: revision))
+        return effects
+    }
+
+    /// The user remains in charge even if an earlier reveal finishes later.
+    mutating func userChangedVisibility() -> [Effect] {
+        revision += 1
+        return finish(.cancelled)
+    }
+
+    /// `changed` means a temporary reveal was acquired, not merely requested.
+    /// Late releases must be idempotent and compare revision at the host.
+    mutating func revealFinished(id: Int, requestedRevision: Int, changed: Bool, available: Bool) -> [Effect] {
+        guard activeID == id else {
+            return changed ? [.release(id: id, revision: requestedRevision)] : []
+        }
+        // A duplicate callback must never release the currently held lease.
+        guard phase == .revealing, revealRevision == requestedRevision else { return [] }
+        guard available else {
+            if changed { leaseRevision = requestedRevision }
+            return finish(.unavailable)
+        }
+        if changed { leaseRevision = requestedRevision }
+        guard let item else { return finish(.unavailable) }
+        phase = .pressing
+        return [.press(id: id, item: item)]
+    }
+
+    /// Acceptance means the action was sent; the host must separately observe
+    /// when the actual menu or popover has closed before calling presentationEnded.
+    mutating func pressFinished(id: Int, accepted: Bool) -> [Effect] {
+        guard activeID == id, phase == .pressing else { return [] }
+        guard accepted else { return finish(.unavailable) }
+        phase = .watching
+        return [.completed(id: id, outcome: .accepted)]
+    }
+
+    mutating func presentationEnded(id: Int) -> [Effect] {
+        guard activeID == id, phase == .watching else { return [] }
+        return finish(nil)
+    }
+
+    /// Timers must name their phase as well as their session; a reveal deadline
+    /// cannot terminate the later press or presentation watch. A host must also
+    /// invalidate or guard an in-flight press before restoring after timeout.
+    mutating func timeout(id: Int, phase expectedPhase: Phase) -> [Effect] {
+        guard activeID == id, phase == expectedPhase, phase != .idle else { return [] }
+        return finish(.timedOut)
+    }
+
+    mutating func cancel() -> [Effect] { finish(.cancelled) }
+
+    private mutating func finish(_ outcome: Outcome?) -> [Effect] {
+        guard let id = activeID else { return [] }
+        var effects: [Effect] = []
+        if let leaseRevision { effects.append(.release(id: id, revision: leaseRevision)) }
+        // Acceptance was already reported when entering watching.
+        if phase != .watching, let outcome { effects.append(.completed(id: id, outcome: outcome)) }
+        effects.append(.ended(id: id))
+        activeID = nil
+        item = nil
+        revealRevision = nil
+        leaseRevision = nil
+        phase = .idle
+        return effects
+    }
+}

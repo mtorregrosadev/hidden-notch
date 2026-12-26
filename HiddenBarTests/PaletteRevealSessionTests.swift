@@ -311,3 +311,93 @@ final class PaletteRevealSessionTests: XCTestCase {
         XCTAssertEqual(log.last, "press com.two")
     }
 }
+
+final class OverflowRevealMachineTests: XCTestCase {
+    private let first = OverflowRevealMachine.Item(owner: "app", identity: "first")
+    private let second = OverflowRevealMachine.Item(owner: "app", identity: "second")
+
+    func testSelectedItemIsPressedAndLeaseReleasedAfterPresentation() {
+        var machine = OverflowRevealMachine()
+        XCTAssertEqual(machine.open(second), [.reveal(id: 1, item: second, revision: 0)])
+        XCTAssertEqual(machine.revealFinished(id: 1, requestedRevision: 0, changed: true, available: true),
+                       [.press(id: 1, item: second)])
+        XCTAssertEqual(machine.pressFinished(id: 1, accepted: true), [.completed(id: 1, outcome: .accepted)])
+        XCTAssertEqual(machine.presentationEnded(id: 1), [.release(id: 1, revision: 0), .ended(id: 1)])
+        XCTAssertEqual(machine.phase, .idle)
+    }
+
+    func testUserChangeInvalidatesRestorationAndCancelsPendingPress() {
+        var machine = OverflowRevealMachine()
+        _ = machine.open(first)
+        _ = machine.revealFinished(id: 1, requestedRevision: 0, changed: true, available: true)
+        XCTAssertEqual(machine.userChangedVisibility(), [.release(id: 1, revision: 0), .completed(id: 1, outcome: .cancelled), .ended(id: 1)])
+        XCTAssertEqual(machine.revision, 1)
+        XCTAssertEqual(machine.pressFinished(id: 1, accepted: true), [])
+    }
+
+    func testTimeoutAndLateRevealUseOldLeaseAndCannotEndNewSession() {
+        var machine = OverflowRevealMachine()
+        _ = machine.open(first)
+        XCTAssertEqual(machine.timeout(id: 1, phase: .revealing), [.completed(id: 1, outcome: .timedOut), .ended(id: 1)])
+        _ = machine.userChangedVisibility()
+        XCTAssertEqual(machine.open(second), [.reveal(id: 2, item: second, revision: 1)])
+        XCTAssertEqual(machine.revealFinished(id: 1, requestedRevision: 0, changed: true, available: true),
+                       [.release(id: 1, revision: 0)])
+        XCTAssertEqual(machine.timeout(id: 1, phase: .revealing), [])
+        XCTAssertEqual(machine.phase, .revealing)
+    }
+
+    func testUnavailableAfterChangedRevealReleasesAndReportsFailure() {
+        var machine = OverflowRevealMachine()
+        _ = machine.open(first)
+        XCTAssertEqual(machine.revealFinished(id: 1, requestedRevision: 0, changed: true, available: false),
+                       [.release(id: 1, revision: 0), .completed(id: 1, outcome: .unavailable), .ended(id: 1)])
+    }
+
+    func testReplacingAnActiveSessionReleasesPriorLease() {
+        var machine = OverflowRevealMachine()
+        _ = machine.open(first)
+        _ = machine.revealFinished(id: 1, requestedRevision: 0, changed: true, available: true)
+        XCTAssertEqual(machine.open(second), [.release(id: 1, revision: 0), .completed(id: 1, outcome: .cancelled), .ended(id: 1),
+                                              .reveal(id: 2, item: second, revision: 0)])
+    }
+
+    func testUserChangeWhileRevealPendingPreventsLatePress() {
+        var machine = OverflowRevealMachine()
+        _ = machine.open(first)
+        XCTAssertEqual(machine.userChangedVisibility(), [.completed(id: 1, outcome: .cancelled), .ended(id: 1)])
+        XCTAssertEqual(machine.revealFinished(id: 1, requestedRevision: 0, changed: true, available: true),
+                       [.release(id: 1, revision: 0)])
+        XCTAssertEqual(machine.phase, .idle)
+    }
+
+    func testAlreadyVisibleItemRequiresNoRestoration() {
+        var machine = OverflowRevealMachine()
+        _ = machine.open(first)
+        _ = machine.revealFinished(id: 1, requestedRevision: 0, changed: false, available: true)
+        XCTAssertEqual(machine.pressFinished(id: 1, accepted: false), [.completed(id: 1, outcome: .unavailable), .ended(id: 1)])
+    }
+
+
+    func testOldPhaseDeadlineCannotCloseAnOpenPresentation() {
+        var machine = OverflowRevealMachine()
+        _ = machine.open(first)
+        _ = machine.revealFinished(id: 1, requestedRevision: 0, changed: true, available: true)
+        _ = machine.pressFinished(id: 1, accepted: true)
+        XCTAssertEqual(machine.timeout(id: 1, phase: .revealing), [])
+        XCTAssertEqual(machine.timeout(id: 1, phase: .pressing), [])
+        XCTAssertEqual(machine.phase, .watching)
+        XCTAssertEqual(machine.presentationEnded(id: 1), [.release(id: 1, revision: 0), .ended(id: 1)])
+    }
+
+    func testWrongRevisionAndDuplicateRevealCallbackAreIgnored() {
+        var machine = OverflowRevealMachine()
+        _ = machine.open(first)
+        XCTAssertEqual(machine.revealFinished(id: 1, requestedRevision: 1, changed: true, available: true), [])
+        XCTAssertEqual(machine.phase, .revealing)
+        _ = machine.revealFinished(id: 1, requestedRevision: 0, changed: true, available: true)
+        XCTAssertEqual(machine.revealFinished(id: 1, requestedRevision: 0, changed: true, available: true), [])
+        XCTAssertEqual(machine.cancel(), [.release(id: 1, revision: 0), .completed(id: 1, outcome: .cancelled), .ended(id: 1)])
+    }
+
+}
