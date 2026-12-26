@@ -22,3 +22,10 @@ on macOS 27. The proposed MenuBarAgent crop has not been validated here for
 hidden or off-screen items. Preserve the existing bar when a capture or press
 cannot be established; a successful Accessibility action alone does not prove
 a menu appeared.
+
+## User-reported probe on macOS 26.6
+
+The user compiled the probe and enumerated a Vorssaint item. The item was visible,
+not notch-hidden. Capture returned `windowUnavailable`; `AXPress` returned
+success and the user confirmed that its real menu opened. This does not verify
+notch-hidden activation, image capture, or macOS 27 behavior.
