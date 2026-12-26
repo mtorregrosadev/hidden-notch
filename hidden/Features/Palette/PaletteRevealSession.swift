@@ -345,3 +345,151 @@ struct OverflowRevealMachine {
         return effects
     }
 }
+
+/// Coordinates one temporary reveal. The host serializes every call and every
+/// callback on the main queue, and performs AX work away from that queue.
+/// A pending AX action cannot be retracted; cancellation waits for its result
+/// before restoring. If it is accepted, the host must observe presentation
+/// closure even after cancellation or timeout. A timeout reports failure but
+/// does not force restoration while an action can still open a menu. A hard
+/// limit eventually restores the lease; an AX call already dispatched may
+/// still act afterward and cannot be cancelled by this coordinator.
+/// The host must retain this coordinator until it becomes idle and ensure
+/// callbacks eventually arrive. It is not safe to drop it while a lease exists.
+final class OverflowRevealCoordinator {
+    enum Result: Equatable { case accepted, unavailable, cancelled, timedOut }
+    typealias Lease = UInt64
+    typealias Press = (_ completion: @escaping (Bool) -> Void) -> Void
+
+    private enum Phase { case idle, acquiring, settling, pressing, watching }
+    private let acquire: () -> Lease?
+    private let release: (Lease) -> Void
+    private let after: (TimeInterval, @escaping () -> Void) -> Void
+    private let press: Press
+    private let watch: (@escaping () -> Void) -> Void
+    private let settleDelay: TimeInterval
+    private let hardLimit: TimeInterval
+    private let hardLimitReached: (Lease) -> Void
+    private var phase: Phase = .idle
+    private var generation = 0
+    private var lease: Lease?
+    private var cancelled = false
+    private var completion: ((Result) -> Void)?
+
+    init(settleDelay: TimeInterval, hardLimit: TimeInterval = 600,
+         hardLimitReached: @escaping (Lease) -> Void = { _ in }, acquire: @escaping () -> Lease?, release: @escaping (Lease) -> Void,
+         after: @escaping (TimeInterval, @escaping () -> Void) -> Void,
+         press: @escaping Press, watch: @escaping (@escaping () -> Void) -> Void) {
+        self.settleDelay = settleDelay
+        self.hardLimit = hardLimit
+        self.hardLimitReached = hardLimitReached
+        self.acquire = acquire
+        self.release = release
+        self.after = after
+        self.press = press
+        self.watch = watch
+    }
+
+    var isActive: Bool {
+        precondition(Thread.isMainThread, "Overflow reveal coordination requires the main thread")
+        return phase != .idle
+    }
+    /// Opaque token for associating an external deadline with this open.
+    var deadlineToken: Int? { isActive ? generation : nil }
+
+    /// Rejects overlapping requests rather than restoring an in-flight press.
+    func open(completion: @escaping (Result) -> Void) {
+        precondition(Thread.isMainThread, "Overflow reveal coordination requires the main thread")
+        guard phase == .idle else { completion(.unavailable); return }
+        generation += 1
+        let id = generation
+        self.completion = completion
+        cancelled = false
+        phase = .acquiring
+        let acquired = acquire()
+        guard generation == id, phase == .acquiring else {
+            if let acquired { release(acquired) }
+            return
+        }
+        guard let acquired else { endAndComplete(.unavailable); return }
+        lease = acquired
+        phase = .settling
+        after(hardLimit) { [weak self] in self?.forceEnd(id) }
+        after(settleDelay) { [weak self] in self?.startPress(id) }
+    }
+
+    func cancel() {
+        stop(.cancelled)
+    }
+
+    /// A stale deadline cannot end a newer open. This does not force a release
+    /// while a press or presentation is in flight.
+    func timeout(token: Int) {
+        precondition(Thread.isMainThread, "Overflow reveal coordination requires the main thread")
+        guard generation == token else { return }
+        stop(.timedOut)
+    }
+
+    private func stop(_ result: Result) {
+        precondition(Thread.isMainThread, "Overflow reveal coordination requires the main thread")
+        guard phase != .idle, !cancelled else { return }
+        cancelled = true
+        if phase == .acquiring || phase == .settling {
+            endAndComplete(result)
+            return
+        }
+        finishCompletion(result)
+        // A dispatched press must finish; an accepted press must be watched.
+    }
+
+    private func startPress(_ id: Int) {
+        precondition(Thread.isMainThread, "Overflow reveal coordination requires the main thread")
+        guard id == generation, phase == .settling, !cancelled else { return }
+        phase = .pressing
+        press { [weak self] accepted in
+            precondition(Thread.isMainThread, "Overflow reveal callbacks require the main thread")
+            guard let self, self.generation == id, self.phase == .pressing else { return }
+            guard accepted else {
+                self.endAndComplete(self.cancelled ? nil : .unavailable)
+                return
+            }
+            self.phase = .watching
+            if !self.cancelled { self.finishCompletion(.accepted) }
+            guard self.generation == id, self.phase == .watching else { return }
+            self.watch { [weak self] in
+                precondition(Thread.isMainThread, "Overflow reveal callbacks require the main thread")
+                guard let self, self.generation == id, self.phase == .watching else { return }
+                self.end()
+            }
+        }
+    }
+
+    private func finishCompletion(_ result: Result) {
+        let callback = completion
+        completion = nil
+        callback?(result)
+    }
+
+    private func forceEnd(_ id: Int) {
+        precondition(Thread.isMainThread, "Overflow reveal callbacks require the main thread")
+        guard generation == id, phase != .idle, let owned = lease else { return }
+        endAndComplete(.timedOut)
+        hardLimitReached(owned)
+    }
+
+    private func endAndComplete(_ result: Result?) {
+        let callback = completion
+        completion = nil
+        end()
+        if let result { callback?(result) }
+    }
+
+    private func end() {
+        let owned = lease
+        lease = nil
+        phase = .idle
+        cancelled = false
+        generation += 1
+        if let owned { release(owned) }
+    }
+}

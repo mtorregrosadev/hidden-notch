@@ -401,3 +401,192 @@ final class OverflowRevealMachineTests: XCTestCase {
     }
 
 }
+
+final class OverflowRevealCoordinatorTests: XCTestCase {
+    func testAcceptedPressHoldsLeaseUntilPresentationCloses() {
+        var scheduled: (() -> Void)?
+        var pressDone: ((Bool) -> Void)?
+        var closed: (() -> Void)?
+        var released: [UInt64] = []
+        var results: [OverflowRevealCoordinator.Result] = []
+        let subject = OverflowRevealCoordinator(settleDelay: 0.1, acquire: { 7 }, release: { released.append($0) },
+            after: { _, block in scheduled = block }, press: { pressDone = $0 }, watch: { closed = $0 })
+        subject.open { results.append($0) }
+        scheduled?()
+        pressDone?(true)
+        XCTAssertEqual(results, [.accepted])
+        XCTAssertTrue(released.isEmpty)
+        XCTAssertTrue(subject.isActive)
+        closed?()
+        XCTAssertEqual(released, [7])
+        XCTAssertFalse(subject.isActive)
+        closed?()
+        XCTAssertEqual(released, [7])
+    }
+
+    func testCancellationDuringPressWaitsForItsResultAndPresentation() {
+        var scheduled: (() -> Void)?
+        var pressDone: ((Bool) -> Void)?
+        var closed: (() -> Void)?
+        var released: [UInt64] = []
+        var results: [OverflowRevealCoordinator.Result] = []
+        let subject = OverflowRevealCoordinator(settleDelay: 0, acquire: { 1 }, release: { released.append($0) },
+            after: { _, block in scheduled = block }, press: { pressDone = $0 }, watch: { closed = $0 })
+        subject.open { results.append($0) }
+        scheduled?()
+        subject.cancel()
+        XCTAssertEqual(results, [.cancelled])
+        XCTAssertTrue(released.isEmpty)
+        subject.open { results.append($0) }
+        XCTAssertEqual(results, [.cancelled, .unavailable])
+        pressDone?(true)
+        XCTAssertTrue(released.isEmpty)
+        closed?()
+        XCTAssertEqual(released, [1])
+        XCTAssertFalse(subject.isActive)
+    }
+
+    func testCancellationBeforePressRestoresAndInvalidatesTimer() {
+        var scheduled: (() -> Void)?
+        var presses = 0
+        var released: [UInt64] = []
+        let subject = OverflowRevealCoordinator(settleDelay: 1, acquire: { 3 }, release: { released.append($0) },
+            after: { _, block in scheduled = block }, press: { _ in presses += 1 }, watch: { _ in XCTFail("no press") })
+        subject.open { _ in }
+        subject.cancel()
+        scheduled?()
+        XCTAssertEqual(presses, 0)
+        XCTAssertEqual(released, [3])
+    }
+
+    func testRejectedPressRestoresOnceAndIgnoresDuplicateCallback() {
+        var scheduled: (() -> Void)?
+        var pressDone: ((Bool) -> Void)?
+        var released: [UInt64] = []
+        var results: [OverflowRevealCoordinator.Result] = []
+        let subject = OverflowRevealCoordinator(settleDelay: 0, acquire: { 4 }, release: { released.append($0) },
+            after: { _, block in scheduled = block }, press: { pressDone = $0 }, watch: { _ in XCTFail("rejected") })
+        subject.open { results.append($0) }
+        scheduled?()
+        pressDone?(false)
+        pressDone?(true)
+        XCTAssertEqual(results, [.unavailable])
+        XCTAssertEqual(released, [4])
+    }
+
+    func testStaleDeadlineCannotCancelNewOpenAndTimeoutWaitsForPress() {
+        var scheduled: (() -> Void)?
+        var pressDone: ((Bool) -> Void)?
+        var released: [UInt64] = []
+        var results: [OverflowRevealCoordinator.Result] = []
+        let subject = OverflowRevealCoordinator(settleDelay: 0, acquire: { 5 }, release: { released.append($0) },
+            after: { _, block in scheduled = block }, press: { pressDone = $0 }, watch: { _ in XCTFail("rejected") })
+        subject.open { results.append($0) }
+        let old = subject.deadlineToken!
+        subject.cancel()
+        subject.open { results.append($0) }
+        subject.timeout(token: old)
+        scheduled?()
+        subject.timeout(token: subject.deadlineToken!)
+        XCTAssertEqual(results, [.cancelled, .timedOut])
+        XCTAssertEqual(released, [5])
+        XCTAssertTrue(subject.isActive)
+        pressDone?(false)
+        XCTAssertEqual(released, [5, 5])
+        XCTAssertFalse(subject.isActive)
+    }
+
+    func testHardLimitRestoresWhenPressNeverReturnsAndIgnoresLateAnswer() {
+        var steps: [TimeInterval: () -> Void] = [:]
+        var pressDone: ((Bool) -> Void)?
+        var released: [UInt64] = []
+        var results: [OverflowRevealCoordinator.Result] = []
+        var limits = 0
+        let subject = OverflowRevealCoordinator(settleDelay: 1, hardLimit: 10, hardLimitReached: { _ in limits += 1 },
+            acquire: { 8 }, release: { released.append($0) }, after: { steps[$0] = $1 },
+            press: { pressDone = $0 }, watch: { _ in XCTFail("late answer") })
+        subject.open { results.append($0) }
+        steps[1]?()
+        steps[10]?()
+        XCTAssertEqual(results, [.timedOut])
+        XCTAssertEqual(released, [8])
+        XCTAssertEqual(limits, 1)
+        pressDone?(true)
+        XCTAssertEqual(released, [8])
+        XCTAssertFalse(subject.isActive)
+    }
+
+    func testHardLimitRestoresWhenPresentationNeverCloses() {
+        var steps: [TimeInterval: () -> Void] = [:]
+        var closed: (() -> Void)?
+        var released: [UInt64] = []
+        var results: [OverflowRevealCoordinator.Result] = []
+        let subject = OverflowRevealCoordinator(settleDelay: 1, hardLimit: 10,
+            acquire: { 9 }, release: { released.append($0) }, after: { steps[$0] = $1 },
+            press: { $0(true) }, watch: { closed = $0 })
+        subject.open { results.append($0) }
+        steps[1]?()
+        XCTAssertEqual(results, [.accepted])
+        steps[10]?()
+        XCTAssertEqual(released, [9])
+        closed?()
+        XCTAssertEqual(released, [9])
+        XCTAssertEqual(results, [.accepted])
+    }
+
+    func testOldHardLimitCannotEndANewerSession() {
+        var hardLimits: [() -> Void] = []
+        var settle: (() -> Void)?
+        var released: [UInt64] = []
+        let subject = OverflowRevealCoordinator(settleDelay: 1, hardLimit: 10,
+            acquire: { 2 }, release: { released.append($0) },
+            after: { delay, step in if delay == 10 { hardLimits.append(step) } else { settle = step } },
+            press: { _ in }, watch: { _ in })
+        subject.open { _ in }
+        subject.cancel()
+        subject.open { _ in }
+        hardLimits[0]()
+        XCTAssertTrue(subject.isActive)
+        XCTAssertEqual(released, [2])
+        settle?()
+        hardLimits[1]()
+        XCTAssertFalse(subject.isActive)
+        XCTAssertEqual(released, [2, 2])
+    }
+
+    func testTimeoutCompletionCanOpenANewSessionWithoutLosingItsLease() {
+        var hardLimits: [() -> Void] = []
+        var released: [UInt64] = []
+        var nextLease: UInt64 = 0
+        var subject: OverflowRevealCoordinator!
+        subject = OverflowRevealCoordinator(settleDelay: 1, hardLimit: 10,
+            acquire: { nextLease += 1; return nextLease }, release: { released.append($0) },
+            after: { delay, step in if delay == 10 { hardLimits.append(step) } },
+            press: { _ in }, watch: { _ in })
+        subject.open { result in
+            if result == .timedOut { subject.open { _ in } }
+        }
+        hardLimits[0]()
+        XCTAssertEqual(released, [1])
+        XCTAssertTrue(subject.isActive)
+        hardLimits[1]()
+        XCTAssertEqual(released, [1, 2])
+        XCTAssertFalse(subject.isActive)
+    }
+
+    func testReentrantOpenDuringAcquireIsRejected() {
+        var subject: OverflowRevealCoordinator!
+        var attempts = 0
+        var inner: [OverflowRevealCoordinator.Result] = []
+        subject = OverflowRevealCoordinator(settleDelay: 1,
+            acquire: {
+                attempts += 1
+                subject.open { inner.append($0) }
+                return 1
+            }, release: { _ in }, after: { _, _ in }, press: { _ in }, watch: { _ in })
+        subject.open { _ in }
+        XCTAssertEqual(attempts, 1)
+        XCTAssertEqual(inner, [.unavailable])
+        subject.cancel()
+    }
+}
