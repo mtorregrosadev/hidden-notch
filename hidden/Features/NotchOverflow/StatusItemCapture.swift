@@ -14,7 +14,7 @@ enum StatusItemCapture {
     enum Failure: Error {
         case permissionRequired
         case invalidFrame
-        case windowUnavailable
+        case windowUnavailable(samePID: Int, statusLayer: Int, frameMatches: Int)
         case captureFailed
     }
 
@@ -31,11 +31,12 @@ enum StatusItemCapture {
             throw Failure.captureFailed
         }
         let statusLayer = Int(CGWindowLevelForKey(.statusWindow))
-        let matches = content.windows.filter { window in
-            window.owningApplication?.processID == pid && window.windowLayer == statusLayer &&
-            close(window.frame, frame)
+        let owned = content.windows.filter { $0.owningApplication?.processID == pid }
+        let statusWindows = owned.filter { $0.windowLayer == statusLayer }
+        let matches = statusWindows.filter { close($0.frame, frame) }
+        guard matches.count == 1, let window = matches.first else {
+            throw Failure.windowUnavailable(samePID: owned.count, statusLayer: statusWindows.count, frameMatches: matches.count)
         }
-        guard matches.count == 1, let window = matches.first else { throw Failure.windowUnavailable }
 
         let config = SCStreamConfiguration()
         config.width = max(1, Int((frame.width * scale).rounded(.up)))

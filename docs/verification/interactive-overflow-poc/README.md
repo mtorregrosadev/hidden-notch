@@ -47,4 +47,9 @@ Do not share screenshots containing private information. Record the OS version,
 item identity, whether the image is correct, the action result, whether the
 real menu appeared, and whether the item was visible, behind the notch, or
 parked when tested. A `windowUnavailable` result means the window could not be
-identified unambiguously, not that the app has no status item.
+identified unambiguously, not that the app has no status item. Its counts show
+how many shareable windows belong to the requested PID (`samePID`), how many of
+those are at the status layer (`statusLayer`), and how many of those match the
+Accessibility frame (`frameMatches`). Zero at each stage narrows the reason;
+more than one frame match is ambiguous and also fails. The counts do not list
+window names or content and do not prove why macOS excluded a window.
