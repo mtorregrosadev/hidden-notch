@@ -31,6 +31,16 @@ enum SettingsBuild: Equatable {
     }
 }
 
+/// Where the experimental row of notch icons may be tried. It has the limits of
+/// "Show Notch Items": a notch, before macOS 27. It also reads and presses other
+/// apps' icons, which the App Store sandbox denies, and real pictures of them
+/// need a capture API from macOS 14. Not a claim that it works there.
+enum OverflowBarSupport {
+    static func isAvailable(build: SettingsBuild, osMajorVersion: Int, hasNotch: Bool) -> Bool {
+        build == .direct && hasNotch && (14..<27).contains(osMajorVersion)
+    }
+}
+
 enum SettingsTab: String, CaseIterable {
     case general
     case menuBarApps
