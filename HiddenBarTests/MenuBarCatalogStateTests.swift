@@ -144,3 +144,25 @@ final class OverflowItemMatcherTests: XCTestCase {
         XCTAssertEqual(OverflowItemMatcher.match(previous: [a, b], current: [b, a]), [1, 0])
     }
 }
+
+final class OverflowSnapshotReaderTests: XCTestCase {
+    func test_failedInventoryAndMissingIdentifierFailClosed() {
+        let failed = OverflowSnapshotReader.read(processToken: { "launch" }, children: { () -> [String]? in nil }, identifier: { $0 })
+        XCTAssertNil(failed)
+        let missing = OverflowSnapshotReader.read(processToken: { "launch" }, children: { ["ok", ""] }, identifier: { $0 })
+        XCTAssertNil(missing)
+    }
+
+    func test_changedProcessLifetimeRejectsRead() {
+        var calls = 0
+        let result = OverflowSnapshotReader.read(processToken: { calls += 1; return calls == 1 ? "old" : "new" },
+                                                  children: { ["item"] }, identifier: { $0 })
+        XCTAssertNil(result)
+    }
+
+    func test_duplicateIdentifiersRemainAmbiguous() {
+        let read = OverflowSnapshotReader.read(processToken: { "launch" }, children: { ["same", "same"] }, identifier: { $0 })
+        let values = read?.identities.map(Optional.some) ?? []
+        XCTAssertEqual(OverflowItemMatcher.match(previous: values, current: values), [nil, nil])
+    }
+}

@@ -110,3 +110,20 @@ enum OverflowItemMatcher {
         }
     }
 }
+
+/// The caller supplies one complete child read and a process-lifetime token on
+/// either side. Nil from any read invalidates the snapshot, including an
+/// identifier read for an unrelated sibling.
+enum OverflowSnapshotReader {
+    static func read<Element>(processToken: () -> String?, children: () -> [Element]?,
+                              identifier: (Element) -> String?) -> (elements: [Element], identities: [OverflowItemIdentity])? {
+        guard let before = processToken(), !before.isEmpty, let elements = children() else { return nil }
+        var identities: [OverflowItemIdentity] = []
+        for element in elements {
+            guard let item = OverflowItemIdentity(processToken: before, identifier: identifier(element)) else { return nil }
+            identities.append(item)
+        }
+        guard processToken() == before else { return nil }
+        return (elements, identities)
+    }
+}

@@ -474,6 +474,62 @@ class NotchOverflowController: NSObject {
     return results.flatMap { $0 }
   }
 
+  /// A complete read of one process. A failed child read invalidates the whole
+  /// snapshot; a partial inventory cannot prove that an identifier is unique.
+  struct CompleteProcessSnapshot {
+    fileprivate let pid: pid_t
+    fileprivate let identities: [OverflowItemIdentity]
+    fileprivate let elements: [AXUIElement]
+  }
+
+  func completeSnapshot(pid: pid_t) -> CompleteProcessSnapshot? {
+    func token() -> String? {
+      guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
+            let date = app.launchDate else { return nil }
+      return "\(pid):\(date.timeIntervalSince1970.bitPattern)"
+    }
+    let axApp = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(axApp, Self.messagingTimeout)
+    guard let read = OverflowSnapshotReader.read(processToken: token, children: { () -> [AXUIElement]? in
+      var barRef: CFTypeRef?
+      guard AXUIElementCopyAttributeValue(axApp, "AXExtrasMenuBar" as CFString, &barRef) == .success,
+            let barRef, CFGetTypeID(barRef) == AXUIElementGetTypeID() else { return nil }
+      let bar = barRef as! AXUIElement
+      AXUIElementSetMessagingTimeout(bar, Self.messagingTimeout)
+      var childrenRef: CFTypeRef?
+      guard AXUIElementCopyAttributeValue(bar, kAXChildrenAttribute as CFString, &childrenRef) == .success
+      else { return nil }
+      return childrenRef as? [AXUIElement]
+    }, identifier: { child in
+      AXUIElementSetMessagingTimeout(child, Self.messagingTimeout)
+      var value: CFTypeRef?
+      guard AXUIElementCopyAttributeValue(child, kAXIdentifierAttribute as CFString, &value) == .success else { return nil }
+      return value as? String
+    }) else { return nil }
+    return CompleteProcessSnapshot(pid: pid, identities: read.identities, elements: read.elements)
+  }
+
+  /// A snapshot is not atomic. Match the selected AX element against the full
+  /// snapshot before revealing; never infer identity from a filtered list.
+  func identity(for selected: MenuBarExtraInfo, in snapshot: CompleteProcessSnapshot) -> OverflowItemIdentity? {
+    guard selected.pid == snapshot.pid else { return nil }
+    let indices = snapshot.elements.indices.filter { CFEqual(snapshot.elements[$0], selected.element) }
+    guard indices.count == 1, let index = indices.first else { return nil }
+    let identity = snapshot.identities[index]
+    return snapshot.identities.filter { $0 == identity }.count == 1 ? identity : nil
+  }
+
+  /// Identifiers are an OS-provided hint and can be reused by an app. Both
+  /// inventories must be complete and unique, but this cannot prove identity if
+  /// an app replaces an item with another using the same identifier.
+  func resolveFresh(_ identity: OverflowItemIdentity, from previous: CompleteProcessSnapshot) -> AXUIElement? {
+    guard previous.identities.filter({ $0 == identity }).count == 1,
+          let current = completeSnapshot(pid: previous.pid),
+          let index = OverflowItemMatcher.match(previous: [identity], current: current.identities.map(Optional.some)).first ?? nil
+    else { return nil }
+    return current.elements[index]
+  }
+
   func getAllMenuBarExtras() -> [MenuBarExtraInfo] {
     let myPID = ProcessInfo.processInfo.processIdentifier
     let apps = NSWorkspace.shared.runningApplications.filter {
