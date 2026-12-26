@@ -21,6 +21,97 @@ struct MenuBarExtraInfo {
   let size: CGSize
 }
 
+/// An accepted Accessibility action is not proof that the target displayed a
+/// menu. The caller must track the target's presentation separately.
+enum MenuBarExtraActivationResult: Equatable {
+  case accepted
+  case unsupported
+  case failed(AXError)
+}
+
+enum MenuBarExtraActivator {
+  enum ActionNames {
+    case available([String])
+    case failed(AXError)
+  }
+
+  enum Children<Element> {
+    case available([Element])
+    case failed(AXError)
+  }
+
+  enum Action {
+    case press
+    case showMenu
+
+    var axName: String {
+      switch self {
+      case .press: return kAXPressAction as String
+      case .showMenu: return kAXShowMenuAction as String
+      }
+    }
+  }
+
+  /// Target the selected element, not the first item belonging to its app.
+  /// Some apps place the actual button one level below the menu bar extra.
+  static func activate(_ extra: MenuBarExtraInfo, action: Action) -> MenuBarExtraActivationResult {
+    AXUIElementSetMessagingTimeout(extra.element, 0.5)
+    return activate(
+      element: extra.element,
+      action: action.axName,
+      children: { element in
+        var value: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value)
+        // A missing children attribute is normal for a leaf element.
+        if error == .attributeUnsupported || error == .noValue { return .available([]) }
+        guard error == .success else { return .failed(error) }
+        guard let children = value as? [AXUIElement] else { return .failed(.failure) }
+        return .available(children)
+      },
+      actions: { element in
+        var value: CFArray?
+        let error = AXUIElementCopyActionNames(element, &value)
+        guard error == .success else { return .failed(error) }
+        guard let names = value as? [String] else { return .failed(.failure) }
+        return .available(names)
+      },
+      perform: { AXUIElementPerformAction($0, $1 as CFString) }
+    )
+  }
+
+  /// The injectable boundary permits tests without a live Accessibility client.
+  static func activate<Element>(
+    element: Element,
+    action: String,
+    children: (Element) -> Children<Element>,
+    actions: (Element) -> ActionNames,
+    perform: (Element, String) -> AXError
+  ) -> MenuBarExtraActivationResult {
+    var readError: AXError?
+    func attempt(_ candidate: Element) -> MenuBarExtraActivationResult? {
+      switch actions(candidate) {
+      case .failed(let error):
+        if readError == nil { readError = error }
+        return nil
+      case .available(let names):
+        guard names.contains(action) else { return nil }
+        let error = perform(candidate, action)
+        return error == .success ? .accepted : .failed(error)
+      }
+    }
+    if let result = attempt(element) { return result }
+    switch children(element) {
+    case .failed(let error):
+      if readError == nil { readError = error }
+    case .available(let candidates):
+      for candidate in candidates {
+        if let result = attempt(candidate) { return result }
+      }
+    }
+    return readError.map { .failed($0) } ?? .unsupported
+  }
+}
+
 // MARK: - Notch Geometry
 
 /// Pure geometry: where the notch is and which X coordinates on the menu-bar
@@ -340,7 +431,7 @@ class NotchOverflowController: NSObject {
     return results.flatMap { $0 }
   }
 
-  private func getAllMenuBarExtras() -> [MenuBarExtraInfo] {
+  func getAllMenuBarExtras() -> [MenuBarExtraInfo] {
     let myPID = ProcessInfo.processInfo.processIdentifier
     let apps = NSWorkspace.shared.runningApplications.filter {
       $0.processIdentifier != myPID

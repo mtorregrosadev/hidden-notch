@@ -38,6 +38,59 @@ private func window(x: CGFloat, onScreen: Bool) -> StatusWindow {
 /// leaves the windows empty, so the boundary decides.
 final class NotchOverflowMenuBuilderTests: XCTestCase {
 
+    func test_activationTargetsSelectedElementAndReportsActionFailure() {
+        var pressed: [Int] = []
+        let result = MenuBarExtraActivator.activate(
+            element: 2, action: "press", children: { _ in .available([]) },
+            actions: { _ in .available(["press"]) },
+            perform: { element, _ in pressed.append(element); return .cannotComplete }
+        )
+        XCTAssertEqual(pressed, [2], "do not select another item belonging to the same app")
+        XCTAssertEqual(result, .failed(.cannotComplete))
+    }
+
+    func test_activationFindsChildAndDoesNotSubstituteLeftClickForContextMenu() {
+        var pressed: [Int] = []
+        let result = MenuBarExtraActivator.activate(
+            element: 1, action: "showMenu", children: { _ in .available([2]) },
+            actions: { $0 == 1 ? .available(["press"]) : .available(["showMenu"]) },
+            perform: { element, _ in pressed.append(element); return .success }
+        )
+        XCTAssertEqual(pressed, [2])
+        XCTAssertEqual(result, .accepted)
+        let unsupported = MenuBarExtraActivator.activate(
+            element: 1, action: "showMenu", children: { _ in .available([]) },
+            actions: { _ in .available(["press"]) }, perform: { _, _ in XCTFail("must not press"); return .success }
+        )
+        XCTAssertEqual(unsupported, .unsupported)
+    }
+
+    func test_activationFindsChildAfterParentActionReadFailure() {
+        let result = MenuBarExtraActivator.activate(
+            element: 1, action: "press", children: { _ in .available([2]) },
+            actions: { $0 == 1 ? .failed(.cannotComplete) : .available(["press"]) },
+            perform: { element, _ in XCTAssertEqual(element, 2); return .success }
+        )
+        XCTAssertEqual(result, .accepted)
+    }
+
+    func test_activationReportsFailedChildrenReadInsteadOfUnsupported() {
+        let result = MenuBarExtraActivator.activate(
+            element: 1, action: "press", children: { _ in .failed(.cannotComplete) },
+            actions: { _ in .available([]) }, perform: { _, _ in XCTFail("must not press"); return .success }
+        )
+        XCTAssertEqual(result, .failed(.cannotComplete))
+    }
+
+    func test_activationReportsActionReadFailureWhenNoChildSucceeds() {
+        let result = MenuBarExtraActivator.activate(
+            element: 1, action: "press", children: { _ in .available([2]) },
+            actions: { $0 == 1 ? .failed(.cannotComplete) : .available([]) },
+            perform: { _, _ in XCTFail("must not press"); return .success }
+        )
+        XCTAssertEqual(result, .failed(.cannotComplete))
+    }
+
     private var controller: NotchOverflowController!
     private let builtIn = CGRect(x: 0, y: 0, width: 1512, height: 982)
 
