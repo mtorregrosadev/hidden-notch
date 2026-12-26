@@ -11,6 +11,12 @@ import ScreenCaptureKit
 /// items. In that case callers must not substitute a different window.
 @available(macOS 14.0, *)
 enum StatusItemCapture {
+    struct Target {
+        let pid: pid_t
+        let frame: CGRect
+        let scale: CGFloat
+    }
+
     enum Failure: Error {
         case permissionRequired
         case invalidFrame
@@ -19,17 +25,24 @@ enum StatusItemCapture {
     }
 
     static func image(pid: pid_t, frame: CGRect, scale: CGFloat) async throws -> CGImage {
+        let content = try await shareableContent()
+        return try await image(pid: pid, frame: frame, scale: scale, content: content)
+    }
+
+    private static func shareableContent() async throws -> SCShareableContent {
         guard CGPreflightScreenCaptureAccess() else { throw Failure.permissionRequired }
+        do {
+            return try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        } catch {
+            throw Failure.captureFailed
+        }
+    }
+
+    private static func image(pid: pid_t, frame: CGRect, scale: CGFloat, content: SCShareableContent) async throws -> CGImage {
         guard frame.width > 0, frame.width <= 1024, frame.height > 0, frame.height <= 128, frame.width.isFinite,
               frame.height.isFinite, frame.origin.x.isFinite, frame.origin.y.isFinite,
               scale.isFinite, scale > 0, scale <= 4 else { throw Failure.invalidFrame }
 
-        let content: SCShareableContent
-        do {
-            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-        } catch {
-            throw Failure.captureFailed
-        }
         let statusLayer = Int(CGWindowLevelForKey(.statusWindow))
         let owned = content.windows.filter { $0.owningApplication?.processID == pid }
         let statusWindows = owned.filter { $0.windowLayer == statusLayer }
@@ -49,6 +62,22 @@ enum StatusItemCapture {
         } catch {
             throw Failure.captureFailed
         }
+    }
+
+    /// Capture the entire requested snapshot or return an error. A caller
+    /// must keep the existing overflow menu available on failure rather than
+    /// presenting a partial set that silently makes other items inaccessible.
+    static func images(for targets: [Target]) async throws -> [CGImage] {
+        guard !targets.isEmpty else { return [] }
+        let content = try await shareableContent()
+        var images: [CGImage] = []
+        images.reserveCapacity(targets.count)
+        for target in targets {
+            try Task.checkCancellation()
+            images.append(try await image(pid: target.pid, frame: target.frame, scale: target.scale, content: content))
+        }
+        try Task.checkCancellation()
+        return images
     }
 
     private static func close(_ a: CGRect, _ b: CGRect) -> Bool {
