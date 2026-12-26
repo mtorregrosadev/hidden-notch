@@ -1,0 +1,506 @@
+//
+//  OverflowBarPanelTests.swift
+//  HiddenBarTests
+//
+//  Copyright © 2026 Console Labs. All rights reserved.
+//
+
+import XCTest
+
+/// Contract: the overflow bar shows the captured items on the anchor's display,
+/// hands presses to the backend without claiming they worked, and closes once,
+/// with the right reason.
+/// Serves: OverflowBarPanel.
+/// Mock boundary: the backend, displays, pointer, alert sound and notification
+/// centers. Panels are built but never ordered onto the screen, and no event
+/// monitor is installed, so this is safe on a live desktop.
+final class OverflowBarPanelTests: XCTestCase {
+
+    private let main = PaletteScreen(frame: CGRect(x: 0, y: 0, width: 800, height: 600),
+                                     visibleFrame: CGRect(x: 0, y: 0, width: 800, height: 570))
+    private let side = PaletteScreen(frame: CGRect(x: 800, y: 0, width: 800, height: 600),
+                                     visibleFrame: CGRect(x: 800, y: 0, width: 800, height: 570))
+    private let thickness: CGFloat = 22
+
+    private var anchor: CGRect?
+    private var pointer = CGPoint(x: 400, y: 300)
+    private var presses: [(id: String, action: OverflowBarAction)] = []
+    private var answer: ((OverflowBarActivationResult) -> Void)?
+    private var reasons: [OverflowBarDismissReason] = []
+    private var alerts = 0
+    private var onAlert: (() -> Void)?
+    private var app: NotificationCenter!
+    private var workspace: NotificationCenter!
+    private var bar: OverflowBarController!
+
+    override func setUp() {
+        super.setUp()
+        anchor = CGRect(x: 400, y: 570, width: 24, height: 30)
+        app = NotificationCenter()
+        workspace = NotificationCenter()
+        bar = makeBar()
+    }
+
+    override func tearDown() {
+        bar.dismiss()
+        bar = nil
+        super.tearDown()
+    }
+
+    private func makeBar(timeout: TimeInterval = 60) -> OverflowBarController {
+        let host = OverflowBarHost(anchorFrame: { [unowned self] in anchor },
+                                   activate: { [unowned self] id, action, completion in
+                                       presses.append((id, action))
+                                       answer = completion
+                                   },
+                                   didDismiss: { [unowned self] in reasons.append($0) })
+        return OverflowBarController(host: host, screens: { [main, side] in [main, side] }, pointer: { [unowned self] in pointer },
+                                     notifications: app, workspaceNotifications: workspace,
+                                     ordersPanelFront: false, activationTimeout: timeout,
+                                     alert: { [unowned self] in alerts += 1; onAlert?() })
+    }
+
+    private func item(_ id: String, size: NSSize = NSSize(width: 30, height: 24)) throws -> OverflowBarItem {
+        let image = NSImage(size: size, flipped: false) { _ in true }
+        return try XCTUnwrap(OverflowBarItem(id: id, title: "Item \(id)", image: image))
+    }
+
+    private func model(_ count: Int, height: CGFloat = 24) throws -> OverflowBarModel {
+        return OverflowBarModel(items: try (0..<count).map { try item("\($0)", size: NSSize(width: 30, height: height)) },
+                                accessibilityLabel: "Hidden items")
+    }
+
+    private func views() throws -> [OverflowBarItemView] {
+        return try XCTUnwrap(bar.contentView).itemViews
+    }
+
+    private func panelFrame() throws -> CGRect {
+        return try XCTUnwrap(bar.panel).frame
+    }
+
+    private func mouse(_ type: NSEvent.EventType, at point: NSPoint, _ modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        return try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: modifiers, timestamp: 0,
+                                                windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
+    // MARK: Model
+
+    // Given a capture that came back empty
+    // When making an item
+    // Then there is no item, so nothing stands in for the real picture
+    func test_blankCaptureIsRefused() {
+        XCTAssertNil(OverflowBarItem(id: "a", title: "A", image: NSImage(size: .zero)))
+    }
+
+    // Given a 2x capture
+    // When making an item
+    // Then its size is in points
+    func test_captureSizeIsInPoints() throws {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 60, height: 48, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let capture = try XCTUnwrap(context.makeImage())
+        XCTAssertEqual(OverflowBarItem(id: "a", title: "A", capture: capture, scale: 2)?.image.size, NSSize(width: 30, height: 24))
+        XCTAssertNil(OverflowBarItem(id: "a", title: "A", capture: capture, scale: 0))
+    }
+
+    // Given two items with one id
+    // When making a model
+    // Then the first one wins
+    func test_repeatedIdsAreDropped() throws {
+        let items = [try item("a"), try item("b"), try item("a")]
+        XCTAssertEqual(OverflowBarModel(items: items, accessibilityLabel: "").items.map(\.id), ["a", "b"])
+    }
+
+    // MARK: Placement
+
+    // Given room on both sides
+    // When showing
+    // Then the panel hugs its items, centred just under the anchor
+    func test_centredUnderTheAnchor() throws {
+        XCTAssertTrue(bar.show(try model(5)))
+        let frame = try panelFrame()
+        XCTAssertEqual(frame.midX, 412)
+        XCTAssertEqual(frame.maxY, 570 - PalettePlacement.gapBelowMenuBar)
+        XCTAssertEqual(frame.width, 5 * 30 + 4 * OverflowBarContentView.spacing + 2 * OverflowBarContentView.inset)
+    }
+
+    // Given an anchor at either end of the menu bar
+    // When showing
+    // Then the panel stays inside the display
+    func test_clampsAtBothEdges() throws {
+        anchor = CGRect(x: 2, y: 570, width: 24, height: 30)
+        bar.show(try model(5))
+        XCTAssertEqual(try panelFrame().minX, PalettePlacement.edgeMargin)
+        anchor = CGRect(x: 770, y: 570, width: 24, height: 30)
+        bar.show(try model(5))
+        XCTAssertEqual(try panelFrame().maxX, 800 - PalettePlacement.edgeMargin)
+    }
+
+    // Given the pointer on another display than the anchor
+    // When showing
+    // Then the anchor's display wins, and the pointer's is used without an anchor
+    func test_anchorDisplayBeatsPointer() throws {
+        pointer = CGPoint(x: 1200, y: 300)
+        bar.show(try model(5))
+        XCTAssertTrue(main.visibleFrame.contains(try panelFrame()))
+        anchor = nil
+        bar.show(try model(5))
+        XCTAssertTrue(side.visibleFrame.contains(try panelFrame()))
+    }
+
+    // Given stacked displays and an auto-hidden bar's anchor parked above the lower one
+    // When choosing the display
+    // Then it is the lower one, though the anchor lies inside the upper one
+    func test_parkedAnchorPicksTheLowerDisplay() {
+        let lower = PaletteScreen(frame: CGRect(x: 0, y: 0, width: 800, height: 600), visibleFrame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        let upper = PaletteScreen(frame: CGRect(x: 0, y: 600, width: 800, height: 600), visibleFrame: CGRect(x: 0, y: 600, width: 800, height: 575))
+        let parked = CGRect(x: 400, y: 600, width: 24, height: 24)
+        XCTAssertEqual(OverflowBarLayout.screen(anchor: parked, pointer: CGPoint(x: 5, y: 900), in: [upper, lower],
+                                                defaultThickness: thickness), lower)
+    }
+
+    // Given no display
+    // When placing
+    // Then there is no frame
+    func test_noDisplayGivesNoFrame() {
+        XCTAssertNil(OverflowBarLayout.frame(content: CGSize(width: 100, height: 36), anchor: anchor, pointer: pointer,
+                                             screens: [], defaultThickness: thickness))
+    }
+
+    // Given a capture as tall as a notched menu bar
+    // When showing
+    // Then the row grows, so the icon keeps its size
+    func test_tallCaptureKeepsItsSize() throws {
+        bar.show(try model(3, height: 37))
+        XCTAssertEqual(try panelFrame().height, 37 + 2 * OverflowBarContentView.inset)
+        XCTAssertEqual(try views()[0].intrinsicContentSize, NSSize(width: 30, height: 37))
+    }
+
+    // MARK: Scrolling
+
+    // Given more items than the display is wide
+    // When showing, then going to the last and first item
+    // Then the panel fills the width and the selected item scrolls into view
+    func test_wideRowScrollsToTheSelection() throws {
+        bar.show(try model(60))
+        XCTAssertEqual(try panelFrame().width, 800 - 2 * PalettePlacement.edgeMargin)
+        let scroll = try XCTUnwrap(bar.contentView).scrollView
+        let row = try XCTUnwrap(scroll.documentView)
+        XCTAssertEqual(scroll.contentView.bounds.minX, 0)
+        bar.perform(.last)
+        XCTAssertEqual(scroll.contentView.bounds.maxX, row.frame.width, accuracy: 1)
+        bar.perform(.first)
+        XCTAssertEqual(scroll.contentView.bounds.minX, 0, accuracy: 1)
+    }
+
+    // Given a plain mouse wheel
+    // When it turns
+    // Then the row moves sideways and stops at the end
+    func test_verticalWheelScrollsSideways() throws {
+        bar.show(try model(60))
+        let scroll = try XCTUnwrap(bar.contentView).scrollView
+        func wheel(_ lines: Int32) throws -> NSEvent {
+            let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: lines, wheel2: 0, wheel3: 0))
+            return try XCTUnwrap(NSEvent(cgEvent: event))
+        }
+        scroll.scrollWheel(with: try wheel(-3))
+        XCTAssertGreaterThan(scroll.contentView.bounds.minX, 0)
+        for _ in 0..<100 { scroll.scrollWheel(with: try wheel(-10)) }
+        XCTAssertEqual(scroll.contentView.bounds.maxX, try XCTUnwrap(scroll.documentView).frame.width, accuracy: 1)
+    }
+
+    // Given a scrolled panel with a selection
+    // When the items refresh
+    // Then views, selection and scroll position stay
+    func test_refreshKeepsPlace() throws {
+        bar.show(try model(60))
+        bar.perform(.last)
+        let scroll = try XCTUnwrap(bar.contentView).scrollView
+        let offset = scroll.contentView.bounds.minX
+        let view = try views()[59]
+        bar.update(try model(60))
+        XCTAssertEqual(scroll.contentView.bounds.minX, offset)
+        XCTAssertEqual(bar.selectedID, "59")
+        XCTAssertTrue(try views()[59] === view)
+    }
+
+    // MARK: Keyboard and mouse
+
+    func test_keysResolve() {
+        let cases: [(UInt16, NSEvent.ModifierFlags, OverflowBarKey?)] = [
+            (53, [], .close), (53, .command, .close), (123, [], .previous), (48, .shift, .previous),
+            (124, [], .next), (48, [], .next), (115, [], .first), (119, [], .last),
+            (36, [], .press), (76, [], .press), (49, [], .press), (36, .shift, .showMenu),
+            (124, .capsLock, .next), (124, .command, nil), (36, .option, nil), (0, [], nil),
+        ]
+        for (code, modifiers, expected) in cases {
+            XCTAssertEqual(OverflowBarKey.resolve(keyCode: code, modifiers: modifiers), expected, "key \(code) \(modifiers.rawValue)")
+        }
+    }
+
+    // Given a panel that just opened
+    // When moving past either end
+    // Then the first item starts selected and the selection stops at the ends
+    func test_selectionStartsFirstAndStopsAtTheEnds() throws {
+        bar.show(try model(2))
+        XCTAssertEqual(bar.selectedID, "0")
+        XCTAssertTrue(try views()[0].isSelected)
+        bar.perform(.previous)
+        XCTAssertEqual(bar.selectedID, "0")
+        bar.perform(.next)
+        bar.perform(.next)
+        XCTAssertEqual(bar.selectedID, "1")
+        XCTAssertEqual(try views().map(\.isSelected), [false, true])
+    }
+
+    // Given the panel
+    // When clicking, right-clicking, Control-clicking and letting go outside an item
+    // Then only a release on the item presses it, with the matching action
+    func test_mouseActions() throws {
+        bar.show(try model(5))
+        let view = try views()[3]
+        let inside = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+        XCTAssertTrue(try XCTUnwrap(bar.contentView).hitTest(inside) === view, "the image must not take the click")
+
+        view.mouseDown(with: try mouse(.leftMouseDown, at: inside))
+        view.mouseUp(with: try mouse(.leftMouseUp, at: NSPoint(x: -50, y: 0)))
+        XCTAssertTrue(presses.isEmpty)
+
+        view.mouseDown(with: try mouse(.leftMouseDown, at: inside))
+        view.mouseUp(with: try mouse(.leftMouseUp, at: inside))
+        answer?(.rejected)
+        view.rightMouseDown(with: try mouse(.rightMouseDown, at: inside))
+        view.rightMouseUp(with: try mouse(.rightMouseUp, at: inside))
+        answer?(.rejected)
+        view.mouseDown(with: try mouse(.leftMouseDown, at: inside, .control))
+        view.mouseUp(with: try mouse(.leftMouseUp, at: inside, .control))
+        XCTAssertEqual(presses.map(\.id), ["3", "3", "3"])
+        XCTAssertEqual(presses.map(\.action), [.press, .showMenu, .showMenu])
+    }
+
+    // Given VoiceOver
+    // When pressing an item
+    // Then it is a named button that presses the same way
+    func test_accessibility() throws {
+        bar.show(try model(2))
+        let view = try views()[1]
+        XCTAssertEqual(view.accessibilityRole(), .button)
+        XCTAssertEqual(view.accessibilityLabel(), "Item 1")
+        XCTAssertEqual(try XCTUnwrap(bar.contentView).accessibilityLabel(), "Hidden items")
+        XCTAssertTrue(view.accessibilityPerformPress())
+        XCTAssertEqual(presses.map(\.id), ["1"])
+    }
+
+    // MARK: Activation
+
+    // Given a press
+    // When the backend has not answered
+    // Then the panel stays open and takes no second press; accepted closes it
+    func test_pressWaitsForTheBackend() throws {
+        bar.show(try model(3))
+        bar.perform(.press)
+        bar.perform(.press)
+        XCTAssertEqual(presses.count, 1)
+        XCTAssertTrue(bar.isVisible)
+        XCTAssertTrue(try views()[0].isPending)
+        answer?(.accepted)
+        XCTAssertFalse(bar.isVisible)
+        XCTAssertEqual(reasons, [.activated])
+        XCTAssertEqual(alerts, 0)
+    }
+
+    // Given a press the backend rejects
+    // When it answers
+    // Then the panel stays, says so, and lets the user try again
+    func test_rejectionIsVisibleAndRetryable() throws {
+        bar.show(try model(3))
+        bar.perform(.press)
+        answer?(.rejected)
+        XCTAssertTrue(bar.isVisible)
+        XCTAssertEqual(alerts, 1)
+        XCTAssertEqual(try views().map(\.hasFailed), [true, false, false])
+        XCTAssertNotEqual(try views()[0].toolTip, "Item 0")
+        XCTAssertEqual(try views()[0].accessibilityHelp(), try views()[0].failureText)
+        bar.perform(.press)
+        XCTAssertFalse(try views()[0].hasFailed)
+        XCTAssertEqual(presses.count, 2)
+    }
+
+    // Given a backend that never answers
+    // When the timeout passes
+    // Then the press counts as rejected and a late answer is ignored
+    func test_timeoutRejects() throws {
+        bar = makeBar(timeout: 0.05)
+        let alerted = expectation(description: "alert")
+        onAlert = { alerted.fulfill() }
+        bar.show(try model(3))
+        bar.perform(.press)
+        wait(for: [alerted], timeout: 5)
+        XCTAssertNil(bar.pendingID)
+        XCTAssertTrue(try views()[0].hasFailed)
+        answer?(.accepted)
+        XCTAssertTrue(bar.isVisible)
+    }
+
+    // Given an answer to a press from an earlier panel
+    // When a new panel is open, with a press of its own
+    // Then the old answer does not touch it
+    func test_staleAnswerIsIgnored() throws {
+        bar.show(try model(3))
+        bar.perform(.press)
+        let stale = answer
+        bar.show(try model(3))
+        bar.perform(.press)
+        stale?(.accepted)
+        XCTAssertTrue(bar.isVisible)
+        XCTAssertEqual(bar.pendingID, "0")
+    }
+
+    // Given a press on an item the backend then drops from the row
+    // When it answers
+    // Then the answer still counts
+    func test_droppedItemStillGetsItsAnswer() throws {
+        bar.show(try model(3))
+        bar.perform(.last)
+        bar.perform(.press)
+        bar.update(try model(2))
+        XCTAssertEqual(bar.selectedID, "0")
+        answer?(.accepted)
+        XCTAssertEqual(reasons, [.activated])
+    }
+
+    // MARK: Dismissal
+
+    func test_nothingToShow() throws {
+        XCTAssertFalse(bar.show(try model(0)))
+        XCTAssertFalse(bar.isVisible)
+        XCTAssertEqual(reasons, [])
+        bar.show(try model(2))
+        bar.update(try model(0))
+        XCTAssertEqual(reasons, [.noItems])
+    }
+
+    func test_toggle() throws {
+        bar.toggle(try model(2))
+        XCTAssertTrue(bar.isVisible)
+        bar.toggle(try model(2))
+        XCTAssertFalse(bar.isVisible)
+        XCTAssertEqual(reasons, [.requested])
+    }
+
+    // Given the panel, idle or waiting for the backend
+    // When Escape is typed
+    // Then it closes at once
+    func test_escapeAlwaysCloses() throws {
+        let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                                                    context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                                                    isARepeat: false, keyCode: 53))
+        bar.show(try model(2))
+        bar.panel?.sendEvent(escape)
+        bar.show(try model(2))
+        bar.perform(.press)
+        bar.panel?.sendEvent(escape)
+        XCTAssertFalse(bar.isVisible)
+        XCTAssertEqual(reasons, [.escape, .escape])
+    }
+
+    // Given the panel
+    // When the mouse goes down in it, on the anchor, then elsewhere
+    // Then only the last closes it; the anchor's own action does the toggling
+    func test_outsideClickCloses() throws {
+        bar.show(try model(2))
+        bar.mouseDown(at: CGPoint(x: 100, y: 100), inPanel: true)
+        bar.mouseDown(at: CGPoint(x: 410, y: 580), inPanel: false)
+        XCTAssertTrue(bar.isVisible)
+        bar.mouseDown(at: CGPoint(x: 100, y: 100), inPanel: false)
+        XCTAssertEqual(reasons, [.outsideClick])
+    }
+
+    func test_losingKeyCloses() throws {
+        bar.show(try model(2))
+        bar.panel?.resignKey()
+        XCTAssertEqual(reasons, [.lostFocus])
+    }
+
+    // Given a press under way
+    // When opening the menu takes key, clicks and switches Space
+    // Then nothing closes until the answer: accepted reports only that
+    func test_focusLossWaitsForAnAcceptedPress() throws {
+        bar.show(try model(2))
+        bar.perform(.press)
+        bar.panel?.resignKey()
+        bar.mouseDown(at: CGPoint(x: 100, y: 100), inPanel: false)
+        workspace.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        XCTAssertTrue(bar.isVisible)
+        XCTAssertEqual(reasons, [])
+        answer?(.accepted)
+        XCTAssertEqual(reasons, [.activated])
+    }
+
+    // Given a press under way that lost key
+    // When the backend rejects it
+    // Then the user hears it and the panel closes for the first reason
+    func test_focusLossClosesAfterARejectedPress() throws {
+        bar.show(try model(2))
+        bar.perform(.press)
+        bar.panel?.resignKey()
+        bar.mouseDown(at: CGPoint(x: 100, y: 100), inPanel: false)
+        answer?(.rejected)
+        XCTAssertEqual(alerts, 1)
+        XCTAssertEqual(reasons, [.lostFocus])
+    }
+
+    // Given the panel, even with a press under way
+    // When the Mac sleeps, the session switches away or the displays change
+    // Then it closes at once
+    func test_systemChangesCloseAtOnce() throws {
+        let changes: [(NotificationCenter, Notification.Name, OverflowBarDismissReason)] = [
+            (workspace, NSWorkspace.willSleepNotification, .sleep),
+            (workspace, NSWorkspace.screensDidSleepNotification, .sleep),
+            (workspace, NSWorkspace.sessionDidResignActiveNotification, .sleep),
+            (app, NSApplication.didChangeScreenParametersNotification, .displaysChanged),
+        ]
+        for (center, name, reason) in changes {
+            reasons = []
+            bar.show(try model(2))
+            bar.perform(.press)
+            center.post(name: name, object: nil)
+            XCTAssertEqual(reasons, [reason], name.rawValue)
+            center.post(name: name, object: nil)
+            XCTAssertEqual(reasons.count, 1, "a closed panel no longer listens to \(name.rawValue)")
+        }
+    }
+
+    func test_spaceChangeCloses() throws {
+        bar.show(try model(2))
+        workspace.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        XCTAssertEqual(reasons, [.spaceChanged])
+    }
+
+    // Given the panel
+    // When it opens
+    // Then it can take keys without making Hidden Bar the active app
+    func test_panelDoesNotActivateTheApp() throws {
+        bar.show(try model(2))
+        let panel = try XCTUnwrap(bar.panel)
+        XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel))
+        XCTAssertTrue(panel.canBecomeKey)
+        XCTAssertFalse(panel.canBecomeMain)
+        XCTAssertFalse(panel.isVisible, "tests must not put a window on the screen")
+    }
+
+    // Given a closed panel
+    // When nothing else holds it
+    // Then it is freed
+    func test_closedPanelIsFreed() throws {
+        weak var panel: OverflowBarPanel?
+        try autoreleasepool {
+            bar.show(try model(2))
+            panel = bar.panel
+            XCTAssertNotNil(panel)
+            bar.dismiss()
+        }
+        XCTAssertNil(panel)
+    }
+}
