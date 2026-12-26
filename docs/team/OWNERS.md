@@ -33,6 +33,7 @@
 
 | Path | What it does | Owner | Sponsor |
 |---|---|---|---|
+| `docs/verification/interactive-overflow-qa/run-safe.sh` | Build and test without an app host, and sample existing processes | @tieubao | |
 | `scripts/app-memory` | Print footprint and CPU of a built app copy | @tieubao | |
 | `scripts/asc-release.py` | App Store Connect metadata and submission helper | @tieubao | |
 | `scripts/hb-cmd` | Local CLI helper for interacting with Hidden Bar during testing | @tieubao | |
