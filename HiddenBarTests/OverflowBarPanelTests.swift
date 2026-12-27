@@ -415,7 +415,7 @@ final class OverflowBarPanelTests: XCTestCase {
     }
 
     // Given an unavailable item
-    // When clicking, right-clicking, or pressing it from the keyboard or VoiceOver
+    // When clicking, right-clicking, or pressing it from the keyboard
     // Then the backend is never asked, each try is heard, and the panel stays usable
     func test_unavailableItemIsNeverPressed() throws {
         bar.show(try modelWithUnavailable(["1"]))
@@ -428,16 +428,49 @@ final class OverflowBarPanelTests: XCTestCase {
         XCTAssertEqual(bar.selectedID, "1")
         bar.perform(.press)
         bar.perform(.showMenu)
-        XCTAssertFalse(view.accessibilityPerformPress())
-        XCTAssertFalse(view.accessibilityPerformShowMenu())
         XCTAssertTrue(presses.isEmpty)
-        XCTAssertEqual(alerts, 6)
+        XCTAssertEqual(alerts, 4)
         XCTAssertNil(bar.pendingID)
         XCTAssertFalse(view.hasFailed)
         XCTAssertTrue(bar.isVisible)
         bar.perform(.next)
         bar.perform(.press)
         XCTAssertEqual(presses.map(\.id), ["2"])
+    }
+
+    // Given an unavailable item and an available one
+    // When VoiceOver presses each or asks for its menu
+    // Then the unavailable one refuses before calling anyone, and the other acts
+    func test_unavailableItemRefusesAccessibilityActions() throws {
+        var item = try item("a")
+        for available in [false, true] {
+            item.isAvailable = available
+            let view = OverflowBarItemView(item: item)
+            var actions: [OverflowBarAction] = []
+            view.onAction = { actions.append($0) }
+            XCTAssertEqual(view.accessibilityPerformPress(), available)
+            XCTAssertEqual(view.accessibilityPerformShowMenu(), available)
+            XCTAssertEqual(actions, available ? [.press, .showMenu] : [])
+        }
+    }
+
+    // Given an app icon standing in for an item that is unavailable, or whose press failed
+    // When reading its tooltip and VoiceOver text
+    // Then both the app icon note and the reason are there
+    func test_unavailableAppIconKeepsBothNotes() throws {
+        let icon = NSImage(size: NSSize(width: 32, height: 32), flipped: false) { _ in true }
+        var item = try XCTUnwrap(OverflowBarItem(id: "a", title: "Mail", appIcon: icon))
+        let note = String(format: "%@ (app icon)".localized, "Mail")
+        let reason = String(format: "%@ can't be opened from here".localized, "Mail")
+        let failed = OverflowBarItemView(item: item)
+        XCTAssertEqual(failed.toolTip, note)
+        failed.hasFailed = true
+        item.isAvailable = false
+        for view in [failed, OverflowBarItemView(item: item)] {
+            XCTAssertEqual(view.toolTip, note + "\n" + reason)
+            XCTAssertEqual(view.accessibilityLabel(), note)
+            XCTAssertEqual(view.accessibilityHelp(), reason)
+        }
     }
 
     // Given unavailable items at the start, then only unavailable items

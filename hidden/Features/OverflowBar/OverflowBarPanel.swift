@@ -292,7 +292,9 @@ final class OverflowBarItemView: NSView {
 
     private func describe() {
         let cannotOpen = hasFailed || !isAvailable
-        toolTip = cannotOpen ? failureText : label
+        // The reason must not replace the note that the picture is the app's icon.
+        let reason = label == title ? failureText : label + "\n" + failureText
+        toolTip = cannotOpen ? reason : label
         setAccessibilityLabel(label)
         setAccessibilityHelp(cannotOpen ? failureText : nil)
     }
@@ -359,15 +361,15 @@ final class OverflowBarItemView: NSView {
     override func isAccessibilityFocused() -> Bool { isSelected }
 
     override func accessibilityPerformPress() -> Bool {
-        guard let onAction else { return false }
+        guard isAvailable, let onAction else { return false }
         onAction(.press)
-        return isAvailable
+        return true
     }
 
     override func accessibilityPerformShowMenu() -> Bool {
-        guard let onAction else { return false }
+        guard isAvailable, let onAction else { return false }
         onAction(.showMenu)
-        return isAvailable
+        return true
     }
 }
 
