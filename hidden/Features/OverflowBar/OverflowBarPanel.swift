@@ -22,6 +22,10 @@ struct OverflowBarItem {
     let title: String
     let image: NSImage
     let isAppIcon: Bool
+    /// False for an item that is known to be there but cannot be pressed safely,
+    /// such as one that cannot be told apart from another. It stays in the row,
+    /// dimmed, and says so; the host is never asked to press it.
+    var isAvailable = true
 
     static let appIconSize = NSSize(width: 18, height: 18)
 
@@ -71,6 +75,9 @@ struct OverflowBarModel {
         self.accessibilityLabel = accessibilityLabel
         self.appearance = appearance
     }
+
+    /// Where the keyboard starts: the first item that can be pressed, else the first.
+    var initialID: String? { (items.first(where: \.isAvailable) ?? items.first)?.id }
 }
 
 enum OverflowBarAction {
@@ -239,6 +246,7 @@ final class OverflowBarItemView: NSView {
         }
     }
 
+    private(set) var isAvailable = true
     private let imageView = NSImageView()
     private var title = ""
     private var label = ""
@@ -269,6 +277,11 @@ final class OverflowBarItemView: NSView {
         imageView.image = item.image
         title = item.title
         label = item.label
+        isAvailable = item.isAvailable
+        imageView.alphaValue = isAvailable ? 1 : 0.35
+        setAccessibilityEnabled(isAvailable)
+        if !isAvailable { hasFailed = false }
+        needsDisplay = true
         describe()
         let shrink = min(1, Self.maxHeight / item.image.size.height)
         size = NSSize(width: max(item.image.size.width * shrink, Self.minWidth), height: item.image.size.height * shrink)
@@ -278,9 +291,10 @@ final class OverflowBarItemView: NSView {
     var failureText: String { String(format: "%@ can't be opened from here".localized, title) }
 
     private func describe() {
-        toolTip = hasFailed ? failureText : label
+        let cannotOpen = hasFailed || !isAvailable
+        toolTip = cannotOpen ? failureText : label
         setAccessibilityLabel(label)
-        setAccessibilityHelp(hasFailed ? failureText : nil)
+        setAccessibilityHelp(cannotOpen ? failureText : nil)
     }
 
     override var intrinsicContentSize: NSSize { size }
@@ -291,7 +305,8 @@ final class OverflowBarItemView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let alpha: CGFloat = isPressed || isPending ? 0.22 : isHovered ? 0.12 : 0
+        // Like a disabled button, an unavailable item does not light up.
+        let alpha: CGFloat = isPending ? 0.22 : !isAvailable ? 0 : isPressed ? 0.22 : isHovered ? 0.12 : 0
         let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 5, yRadius: 5)
         if hasFailed {
             NSColor.systemRed.withAlphaComponent(0.3).setFill()
@@ -346,13 +361,13 @@ final class OverflowBarItemView: NSView {
     override func accessibilityPerformPress() -> Bool {
         guard let onAction else { return false }
         onAction(.press)
-        return true
+        return isAvailable
     }
 
     override func accessibilityPerformShowMenu() -> Bool {
         guard let onAction else { return false }
         onAction(.showMenu)
-        return true
+        return isAvailable
     }
 }
 
@@ -461,12 +476,17 @@ final class OverflowBarContentView: NSView {
     /// Marks the item and reads the failure out; nil clears the mark.
     func setFailed(_ id: String?) {
         for view in itemViews {
-            view.hasFailed = view.id == id
-            guard view.hasFailed else { continue }
-            NSAccessibility.post(element: view.window ?? view, notification: .announcementRequested,
-                                 userInfo: [.announcement: view.failureText,
-                                            .priority: NSAccessibilityPriorityLevel.high.rawValue])
+            view.hasFailed = view.id == id && view.isAvailable
         }
+        if let id { announceFailure(id) }
+    }
+
+    /// Reads out that the item can't be opened.
+    func announceFailure(_ id: String) {
+        guard let view = itemViews.first(where: { $0.id == id }) else { return }
+        NSAccessibility.post(element: view.window ?? view, notification: .announcementRequested,
+                             userInfo: [.announcement: view.failureText,
+                                        .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 
     override var wantsUpdateLayer: Bool { true }
@@ -564,7 +584,7 @@ final class OverflowBarController {
         }
         watchSystem()
         // Return works right away, and VoiceOver lands on an item.
-        select(model.items[0].id)
+        if let first = model.initialID { select(first) }
         return true
     }
 
@@ -578,7 +598,7 @@ final class OverflowBarController {
         let ids = Set(model.items.map(\.id))
         style(panel, model)
         place(panel, contentView, frame)
-        if selectedID.map(ids.contains) != true { select(model.items[0].id) }
+        if selectedID.map(ids.contains) != true, let first = model.initialID { select(first) }
         // The backend may drop the item it is pressing; its answer still counts.
     }
 
@@ -693,8 +713,13 @@ final class OverflowBarController {
     private func activate(_ id: String, _ action: OverflowBarAction) {
         guard isVisible, pendingID == nil else { return }
         select(id)
-        pendingID = id
         contentView?.setFailed(nil)
+        guard model?.items.first(where: { $0.id == id })?.isAvailable == true else {
+            alert()
+            contentView?.announceFailure(id)
+            return
+        }
+        pendingID = id
         contentView?.setPending(id)
         activation += 1
         let current = activation

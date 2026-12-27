@@ -385,6 +385,103 @@ final class OverflowBarPanelTests: XCTestCase {
         XCTAssertEqual(reasons, [.activated])
     }
 
+    // MARK: Unavailable items
+
+    private func modelWithUnavailable(_ ids: Set<String>, count: Int = 3) throws -> OverflowBarModel {
+        let items = try (0..<count).map { index -> OverflowBarItem in
+            var item = try item("\(index)")
+            item.isAvailable = !ids.contains(item.id)
+            return item
+        }
+        return OverflowBarModel(items: items, accessibilityLabel: "Hidden items")
+    }
+
+    // Given an item that cannot be pressed safely
+    // When showing it among others
+    // Then it keeps its place and size, is disabled, and says why; the others do not change
+    func test_unavailableItemStaysAndSaysSo() throws {
+        bar.show(try model(3))
+        let frame = try panelFrame()
+        bar.show(try modelWithUnavailable(["1"]))
+        XCTAssertEqual(try panelFrame(), frame)
+        let views = try views()
+        XCTAssertEqual(views.map(\.id), ["0", "1", "2"])
+        XCTAssertEqual(views.map { $0.isAccessibilityEnabled() }, [true, false, true])
+        XCTAssertEqual(views[1].accessibilityLabel(), "Item 1")
+        XCTAssertEqual(views[1].accessibilityHelp(), views[1].failureText)
+        XCTAssertEqual(views[1].toolTip, views[1].failureText)
+        XCTAssertEqual(views[0].toolTip, "Item 0")
+        XCTAssertNil(views[0].accessibilityHelp())
+    }
+
+    // Given an unavailable item
+    // When clicking, right-clicking, or pressing it from the keyboard or VoiceOver
+    // Then the backend is never asked, each try is heard, and the panel stays usable
+    func test_unavailableItemIsNeverPressed() throws {
+        bar.show(try modelWithUnavailable(["1"]))
+        let view = try views()[1]
+        let inside = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+        view.mouseDown(with: try mouse(.leftMouseDown, at: inside))
+        view.mouseUp(with: try mouse(.leftMouseUp, at: inside))
+        view.rightMouseDown(with: try mouse(.rightMouseDown, at: inside))
+        view.rightMouseUp(with: try mouse(.rightMouseUp, at: inside))
+        XCTAssertEqual(bar.selectedID, "1")
+        bar.perform(.press)
+        bar.perform(.showMenu)
+        XCTAssertFalse(view.accessibilityPerformPress())
+        XCTAssertFalse(view.accessibilityPerformShowMenu())
+        XCTAssertTrue(presses.isEmpty)
+        XCTAssertEqual(alerts, 6)
+        XCTAssertNil(bar.pendingID)
+        XCTAssertFalse(view.hasFailed)
+        XCTAssertTrue(bar.isVisible)
+        bar.perform(.next)
+        bar.perform(.press)
+        XCTAssertEqual(presses.map(\.id), ["2"])
+    }
+
+    // Given unavailable items at the start, then only unavailable items
+    // When showing
+    // Then the keyboard starts on the first usable item, or on the first, and still reaches every item
+    func test_selectionStartsOnAUsableItem() throws {
+        bar.show(try modelWithUnavailable(["0"]))
+        XCTAssertEqual(bar.selectedID, "1")
+        bar.perform(.previous)
+        XCTAssertEqual(bar.selectedID, "0")
+        XCTAssertTrue(bar.show(try modelWithUnavailable(["0", "1", "2"])))
+        XCTAssertEqual(bar.selectedID, "0")
+    }
+
+    // Given an open panel
+    // When a refresh makes an item unavailable, then available again
+    // Then it follows, and can be pressed again
+    func test_refreshChangesAvailability() throws {
+        bar.show(try model(3))
+        bar.perform(.press)
+        answer?(.rejected)
+        bar.update(try modelWithUnavailable(["0"]))
+        XCTAssertFalse(try views()[0].hasFailed)
+        XCTAssertFalse(try views()[0].isAccessibilityEnabled())
+        bar.perform(.press)
+        XCTAssertEqual(presses.count, 1)
+        bar.update(try model(3))
+        XCTAssertTrue(try views()[0].isAccessibilityEnabled())
+        XCTAssertEqual(try views()[0].toolTip, "Item 0")
+        bar.perform(.press)
+        XCTAssertEqual(presses.count, 2)
+    }
+
+    // Given a wide row that ends in an unavailable item
+    // When going to the last item
+    // Then it scrolls into view like any other
+    func test_unavailableItemScrollsIntoView() throws {
+        bar.show(try modelWithUnavailable(["59"], count: 60))
+        bar.perform(.last)
+        let scroll = try XCTUnwrap(bar.contentView).scrollView
+        XCTAssertEqual(bar.selectedID, "59")
+        XCTAssertEqual(scroll.contentView.bounds.maxX, try XCTUnwrap(scroll.documentView).frame.width, accuracy: 1)
+    }
+
     // MARK: Dismissal
 
     func test_nothingToShow() throws {
